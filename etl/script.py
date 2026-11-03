@@ -1,0 +1,115 @@
+import os
+import requests
+import json
+import boto3
+from datetime import datetime
+from pymongo import MongoClient, UpdateOne
+
+# Konfigurasi Environment
+MONGO_URI = os.getenv("MONGO_URI", "mongodb://admin:password123@mongodb:27017")
+SEAWEED_S3_URL = os.getenv("SEAWEED_S3_URL", "http://seaweedfs:8333")
+BMKG_API_URL = "https://data.bmkg.go.id/DataMKG/TEWS/gempadirasakan.json"
+
+
+def get_s3_client():
+    return boto3.client(
+        "s3",
+        endpoint_url=SEAWEED_S3_URL,
+        aws_access_key_id="any",
+        aws_secret_access_key="any",
+        region_name="us-east-1",
+    )
+
+
+def generate_event_id(datetime_str, coordinates_str):
+    clean_dt = (
+        datetime_str.replace("-", "")
+        .replace(":", "")
+        .replace("T", "")
+        .replace("+00:00", "")
+    )
+    clean_coords = coordinates_str.replace(",", "_")
+    return f"{clean_dt}_{clean_coords}"
+
+
+def extract_from_bmkg():
+    response = requests.get(BMKG_API_URL, timeout=10)
+    response.raise_for_status()
+    return response.json()
+
+
+def stage_to_seaweedfs(s3_client, raw_data):
+    bucket_name = "raw-earthquakes"
+    try:
+        s3_client.create_bucket(Bucket=bucket_name)
+    except Exception:
+        pass
+
+    timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+    object_key = f"raw_bmkg_{timestamp}.json"
+
+    s3_client.put_object(
+        Bucket=bucket_name,
+        Key=object_key,
+        Body=json.dumps(raw_data),
+        ContentType="application/json",
+    )
+    return object_key
+
+
+def transform_and_load(raw_data):
+    client = MongoClient(MONGO_URI)
+    db = client["earthquake_db"]
+    collection = db["earthquakes"]
+
+    gempa_list = raw_data.get("Infogempa", {}).get("gempa", [])
+    operations = []
+
+    for item in gempa_list:
+        # Parsing koordinat BMKG (contoh: "-6.75,105.12")
+        coordinates_raw = item.get("Coordinates", "0,0").split(",")
+        lat = float(coordinates_raw[0])
+        lng = float(coordinates_raw[1])
+
+        # Format event_id dari Jam & Tanggal
+        event_id = (
+            item.get("DateTime", "")
+            .replace("-", "")
+            .replace(":", "")
+            .replace("T", "")
+            .replace("Z", "")
+        )
+
+        document = {
+            "event_id": event_id,
+            "datetime": (
+                datetime.strptime(item.get("DateTime"), "%Y-%m-%dT%H:%M:%S%z")
+                if item.get("DateTime")
+                else datetime.utcnow()
+            ),
+            "magnitude": float(item.get("Magnitude", 0)),
+            "depth_km": float(item.get("Kedalaman", "0").replace(" km", "")),
+            "region": item.get("Wilayah", ""),
+            "potential": item.get("Potensi", ""),
+            "location": {"type": "Point", "coordinates": [lng, lat]},
+            "created_at": datetime.utcnow(),
+        }
+
+        operations.append(
+            UpdateOne({"event_id": event_id}, {"$setOnInsert": document}, upsert=True)
+        )
+
+    if operations:
+        collection.bulk_write(operations)
+
+
+def run_pipeline():
+    s3_client = get_s3_client()
+    raw_data = extract_from_bmkg()
+    object_key = stage_to_seaweedfs(s3_client, raw_data)
+    transform_and_load(raw_data)
+    return {"status": "success", "staged_object": object_key}
+
+
+if __name__ == "__main__":
+    run_pipeline()
