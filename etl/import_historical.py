@@ -1,13 +1,18 @@
+import gzip
 import os
-import sys
+import shutil
+import tempfile
 from datetime import datetime, timezone
+from pathlib import Path
+
 import pandas as pd
 import boto3
+import requests
 from pymongo import MongoClient, UpdateOne
 
 MONGO_URI = os.getenv("MONGO_URI", "mongodb://admin:password123@localhost:27017")
 SEAWEED_S3_URL = os.getenv("SEAWEED_S3_URL", "http://localhost:8333")
-FILE_PATH = os.getenv("HISTORICAL_FILE_PATH", "katalog_gempa_v2.tsv")
+HISTORICAL_FILE_URL = "https://gempa.kekavigi.xyz/katalog_gempa_v2.tsv.gz"
 
 
 def get_s3_client():
@@ -18,6 +23,25 @@ def get_s3_client():
         aws_secret_access_key="any",
         region_name="us-east-1",
     )
+
+
+def download_and_extract(output_dir):
+    compressed_path = Path(output_dir) / "katalog_gempa_v2.tsv.gz"
+    tsv_path = Path(output_dir) / "katalog_gempa_v2.tsv"
+
+    with requests.get(
+        HISTORICAL_FILE_URL, stream=True, timeout=(10, 300)
+    ) as response:
+        response.raise_for_status()
+        response.raw.decode_content = False
+        with compressed_path.open("wb") as compressed_file:
+            shutil.copyfileobj(response.raw, compressed_file)
+
+    with gzip.open(compressed_path, "rb") as compressed_file:
+        with tsv_path.open("wb") as tsv_file:
+            shutil.copyfileobj(compressed_file, tsv_file)
+
+    return tsv_path
 
 
 def upload_to_seaweedfs(s3_client, file_path):
@@ -78,15 +102,13 @@ def process_and_load(file_path):
 
 
 def main():
-    if not os.path.exists(FILE_PATH):
-        print(f"Berkas {FILE_PATH} tidak ditemukan.")
-        sys.exit(1)
+    with tempfile.TemporaryDirectory(prefix="historical-earthquakes-") as temp_dir:
+        file_path = download_and_extract(temp_dir)
+        s3_client = get_s3_client()
+        staged_key = upload_to_seaweedfs(s3_client, file_path)
+        print(f"File historis berhasil di-stage ke SeaweedFS: {staged_key}")
 
-    s3_client = get_s3_client()
-    staged_key = upload_to_seaweedfs(s3_client, FILE_PATH)
-    print(f"File historis berhasil di-stage ke SeaweedFS: {staged_key}")
-
-    process_and_load(FILE_PATH)
+        process_and_load(file_path)
 
 
 if __name__ == "__main__":

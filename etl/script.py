@@ -2,10 +2,9 @@ import os
 import requests
 import json
 import boto3
-from datetime import datetime
+from datetime import datetime, timezone
 from pymongo import MongoClient, UpdateOne
 
-# Konfigurasi Environment
 MONGO_URI = os.getenv("MONGO_URI", "mongodb://admin:password123@mongodb:27017")
 SEAWEED_S3_URL = os.getenv("SEAWEED_S3_URL", "http://seaweedfs:8333")
 BMKG_API_URL = "https://data.bmkg.go.id/DataMKG/TEWS/gempadirasakan.json"
@@ -27,6 +26,7 @@ def generate_event_id(datetime_str, coordinates_str):
         .replace(":", "")
         .replace("T", "")
         .replace("+00:00", "")
+        .replace("Z", "")
     )
     clean_coords = coordinates_str.replace(",", "_")
     return f"{clean_dt}_{clean_coords}"
@@ -45,7 +45,7 @@ def stage_to_seaweedfs(s3_client, raw_data):
     except Exception:
         pass
 
-    timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     object_key = f"raw_bmkg_{timestamp}.json"
 
     s3_client.put_object(
@@ -66,33 +66,31 @@ def transform_and_load(raw_data):
     operations = []
 
     for item in gempa_list:
-        # Parsing koordinat BMKG (contoh: "-6.75,105.12")
         coordinates_raw = item.get("Coordinates", "0,0").split(",")
         lat = float(coordinates_raw[0])
         lng = float(coordinates_raw[1])
 
-        # Format event_id dari Jam & Tanggal
-        event_id = (
-            item.get("DateTime", "")
-            .replace("-", "")
-            .replace(":", "")
-            .replace("T", "")
-            .replace("Z", "")
-        )
+        dt_str = item.get("DateTime", "")
+        coords_str = item.get("Coordinates", "0,0")
+        event_id = generate_event_id(dt_str, coords_str)
+
+        try:
+            dt_obj = datetime.fromisoformat(dt_str)
+        except Exception:
+            dt_obj = datetime.now(timezone.utc)
+
+        # Ambil Potensi atau fallback ke Dirasakan
+        potential_val = item.get("Potensi", item.get("Dirasakan", "Data BMKG"))
 
         document = {
             "event_id": event_id,
-            "datetime": (
-                datetime.strptime(item.get("DateTime"), "%Y-%m-%dT%H:%M:%S%z")
-                if item.get("DateTime")
-                else datetime.utcnow()
-            ),
+            "datetime": dt_obj,
             "magnitude": float(item.get("Magnitude", 0)),
-            "depth_km": float(item.get("Kedalaman", "0").replace(" km", "")),
+            "depth_km": float(item.get("Kedalaman", "0").replace(" km", "").strip()),
             "region": item.get("Wilayah", ""),
-            "potential": item.get("Potensi", ""),
+            "potential": potential_val,
             "location": {"type": "Point", "coordinates": [lng, lat]},
-            "created_at": datetime.utcnow(),
+            "created_at": datetime.now(timezone.utc),
         }
 
         operations.append(
@@ -100,7 +98,7 @@ def transform_and_load(raw_data):
         )
 
     if operations:
-        collection.bulk_write(operations)
+        collection.bulk_write(operations, ordered=False)
 
 
 def run_pipeline():

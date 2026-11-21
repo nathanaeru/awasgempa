@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   mongodb:
     image: mongo:latest
@@ -59,7 +57,9 @@ services:
       - postgres_airflow_data:/var/lib/postgresql/data
 
   airflow:
-    image: apache/airflow:2.9.0-python3.10
+    build:
+      context: .
+      dockerfile: airflow/Dockerfile
     container_name: eq_airflow
     depends_on:
       - postgres_airflow
@@ -71,6 +71,8 @@ services:
       AIRFLOW__CORE__FERNET_KEY: ''
       AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: 'false'
       AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+      MONGO_URI: mongodb://${MONGODB_USER:-admin}:${MONGODB_PASSWORD:-password123}@mongodb:27017
+      SEAWEED_S3_URL: http://seaweedfs:8333
     volumes:
       - ./airflow/dags:/opt/airflow/dags
       - ./etl:/opt/airflow/etl

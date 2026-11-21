@@ -4,18 +4,12 @@ db = db.getSiblingDB('earthquake_db');
 db.createCollection('earthquakes');
 db.createCollection('users');
 
-// Primary key
-db.earthquakes.createIndex(
-  { "datetime": 1, "location.coordinates": 1 },
-  { unique: true }
-);
-
 // Indeks Geospasial 2dsphere
 db.earthquakes.createIndex({ "location": "2dsphere" });
 db.users.createIndex({ "last_known_location": "2dsphere" });
 
-// Compound Index untuk pengurutan dan filter historis
+// Compound Index untuk filter & sorting historis
 db.earthquakes.createIndex({ "datetime": 1, "magnitude": -1 });
 
-// Unique Index untuk mencegah duplikasi data gempa
+// Unique Index utama berbasis event_id
 db.earthquakes.createIndex({ "event_id": 1 }, { unique: true });

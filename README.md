@@ -26,7 +26,7 @@ Sistem dibangun menggunakan arsitektur *microservices* terisolasi berbasis **Doc
 * **Database NoSQL Utama**: `MongoDB` — Penyimpanan dokumen GeoJSON native dengan indeks `2dsphere`.
 * **Object Storage & Staging**: `SeaweedFS` — Pengarsipan *raw JSON/TSV* (S3-compatible, ultra-lightweight).
 * **ETL & Data Pipeline**: `Python 3.10` (`Pandas`, `PyMongo`, `Boto3`, `Requests`).
-* **Orkestrator Workflows**: `Apache Airflow 2.9` — Penjadwalan *polling* otomatis API BMKG, logging, dan *retry mechanism*.
+* **Orkestrator Workflows**: `Apache Airflow 2.9` — Menjalankan ETL API BMKG terjadwal dan import historis manual, dengan logging dan *retry mechanism*.
 * **Backend REST API**: `GoLang 1.27` — High-concurrency REST API, penanganan kueri geospasial, dan *evacuation rule engine*.
 * **Frontend Web Dashboard**: `Vue 3` + `Leaflet.js` + `Vite` — Dashboard interaktif dan penangkapan koordinat via HTML5 Geolocation.
 
@@ -57,6 +57,8 @@ Sistem dibangun menggunakan arsitektur *microservices* terisolasi berbasis **Doc
                                          │ MongoDB Database   │
                                          └────────────────────┘
 ```
+
+Import data historis menggunakan kontainer Airflow/ETL yang sama: skrip mengunduh arsip TSV terkompresi dari `https://gempa.kekavigi.xyz/katalog_gempa_v2.tsv.gz`, mengekstraknya ke direktori sementara, lalu men-stage TSV ke SeaweedFS dan meng-upsert data ke MongoDB. Arsip dan hasil ekstraksi sementara dihapus setelah proses selesai; berkas dataset tidak perlu disimpan atau di-mount secara lokal.
 
 ---
 
@@ -126,8 +128,7 @@ awasgempa/
 │   ├── Dockerfile             # Container ETL Python
 │   ├── requirements.txt       # Dependencies Python (pymongo, boto3, pandas, dll)
 │   ├── script.py              # Script ETL Polling Real-time API BMKG
-│   ├── import_historical.py   # Script Ingestion Batch Data Historis (TSV)
-│   └── katalog_gempa_v2.tsv   # Dataset Historis Gempa Indonesia (2008-2026)
+│   └── import_historical.py   # Download, ekstrak, dan import dataset historis
 ├── airflow/
 │   └── dags/
 │       └── earthquake_dag.py  # Airflow DAG for Scheduled Ingestion
@@ -172,16 +173,16 @@ docker compose ps
 
 ## Eksekusi Import Data Historis
 
-Proyek ini dilengkapi berkas `katalog_gempa_v2.tsv` dari [https://gempa.kekavigi.xyz/](https://gempa.kekavigi.xyz/) yang memuat ~181.000 data historis gempa bumi Indonesia periode 1 November 2008 hingga 20 November 2026.
+Dataset historis diunduh saat import dari [https://gempa.kekavigi.xyz/katalog_gempa_v2.tsv.gz](https://gempa.kekavigi.xyz/katalog_gempa_v2.tsv.gz) dan diekstrak di dalam kontainer. Tidak perlu mengunduh atau menempatkan `katalog_gempa_v2.tsv` secara manual.
 
 Untuk memuat dataset historis ini ke dalam SeaweedFS (Staging) dan MongoDB:
 
 ```bash
-# Eksekusi script import historis di dalam kontainer Airflow/ETL
+# Unduh, ekstrak, lalu import dataset historis melalui kontainer Airflow/ETL
 docker compose exec airflow python /opt/airflow/etl/import_historical.py
 ```
 
-*Skrip ini akan memproses data dalam batch 5.000 dokumen dan melakukan upsert ke MongoDB berbasis `event_id` secara efisien.*
+*Skrip ini men-stage TSV hasil ekstraksi ke SeaweedFS, lalu memproses data dalam batch 5.000 dokumen dan melakukan upsert ke MongoDB berbasis `event_id`. Berkas unduhan dan ekstraksi disimpan sementara dan dibersihkan setelah proses selesai.*
 
 ---
 
