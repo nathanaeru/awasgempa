@@ -1,0 +1,214 @@
+# Awas!Gempa — Indonesia Earthquake Dashboard & Real-Time Mitigation System
+
+![Project Status](https://img.shields.io/badge/Status-Active-brightgreen)
+![Course](https://img.shields.io/badge/Course-Basis%20Data%20Lanjut-blue)
+![Stack](https://img.shields.io/badge/Stack-MongoDB%20|%20SeaweedFS%20|%20Airflow%20|%20Go%20|%20Vue%203-orange)
+
+**Awas!Gempa** adalah platform pemantauan, mitigasi risiko, dan analitik data gempa bumi terintegrasi untuk wilayah Indonesia. Sistem ini mengolah data gempa *real-time* dari API BMKG serta data historis berskala masif (2008–2026), memanfaatkan arsitektur *pipeline* NoSQL/NewSQL untuk kalkulasi jarak geospasial (*Spatial Proximity*) dan *Dynamic Evacuation Rule Engine*.
+
+---
+
+## 🚀 Latar Belakang & Fitur Utama
+
+Indonesia terletak di jalur *Ring of Fire* dengan aktivitas seismik sangat tinggi. Sebagian besar aplikasi pasif hanya memberikan informasi satu arah. **Awas!Gempa** mengisi celah tersebut dengan fitur mitigasi aktif:
+
+1. **Real-Time Spatial Proximity & Risk Matching**: Menghitung jarak presisi antara lokasi GPS pengguna dengan episentrum gempa secara instan menggunakan kueri geospasial `$nearSphere` di MongoDB.
+2. **Dynamic Evacuation Rule Engine & Push Notification**: Mengolah matriks Jarak + Magnitudo di GoBackend untuk memberikan instruksi evakuasi spesifik dan notifikasi darurat via Firebase Cloud Messaging (`fcm_token`).
+3. **Interactive Earthquake Mapping**: Visualisasi sebaran titik gempa bumi interaktif berbasis Vue 3 dan Leaflet.js dengan penanda (*marker/cluster*) dinamis sesuai magnitudo dan kedalaman.
+4. **Deep-Dive Analytics & Custom Historical Filter**: Dashboard analitik statistik tren frekuensi gempa, rata-rata magnitudo, dan filter wilayah/pulau berbasis rentang tanggal.
+
+---
+
+## Arsitektur System & Tech Stack
+
+Sistem dibangun menggunakan arsitektur *microservices* terisolasi berbasis **Docker Compose** yang terdiri dari 5 kontainer utama:
+
+* **Database NoSQL Utama**: `MongoDB` — Penyimpanan dokumen GeoJSON native dengan indeks `2dsphere`.
+* **Object Storage & Staging**: `SeaweedFS` — Pengarsipan *raw JSON/TSV* (S3-compatible, ultra-lightweight).
+* **ETL & Data Pipeline**: `Python 3.10` (`Pandas`, `PyMongo`, `Boto3`, `Requests`).
+* **Orkestrator Workflows**: `Apache Airflow 2.9` — Penjadwalan *polling* otomatis API BMKG, logging, dan *retry mechanism*.
+* **Backend REST API**: `GoLang 1.27` — High-concurrency REST API, penanganan kueri geospasial, dan *evacuation rule engine*.
+* **Frontend Web Dashboard**: `Vue 3` + `Leaflet.js` + `Vite` — Dashboard interaktif dan penangkapan koordinat via HTML5 Geolocation.
+
+---
+
+## Alur Data Pipeline (ETL)
+
+```text
+                                ┌───────────────────────────────────┐
+                                │   Apache Airflow (Scheduler)      │
+                                └─────────────────┬─────────────────┘
+                                                  │ Control (Trigger/Retry)
+                                                  ▼
+┌──────────────┐  Extract   ┌─────────────────────────────────────────┐  Stage Raw   ┌────────────────────────┐
+│  API BMKG    ├───────────►│ Python ETL Service                      ├─────────────►│ SeaweedFS (S3 Staging) │
+│ (Auto/Dirasa)│            │  1. Ingestion HTTP JSON                 │              └────────────────────────┘
+└──────────────┘            │  2. Format GeoJSON & Validasi           │
+                            │  3. Upsert MongoDB (by event_id)        │
+                            └────────────────────┬────────────────────┘
+                                                 │ Load Document
+                                                 ▼
+┌──────────────────┐  REST API   ┌────────────────────────────────────┐
+│  Vue 3 + Leaflet ├────────────►│  GoLang Backend API Service        │
+│  (User Dashboard)│             └──────────────────┬─────────────────┘
+└──────────────────┘                                │ Geo Query ($nearSphere)
+                                                    ▼
+                                         ┌────────────────────┐
+                                         │ MongoDB Database   │
+                                         └────────────────────┘
+```
+
+---
+
+## Desain Basis Data (MongoDB NoSQL)
+
+### 1. Skema Dokumen Gempa (`earthquakes`)
+```json
+{
+  "event_id": "20261027103000_105.12_-6.75",
+  "datetime": { "$date": "2026-10-27T10:30:00Z" },
+  "magnitude": 5.4,
+  "depth_km": 15.0,
+  "region": "Sumur, Banten",
+  "potential": "Tidak berpotensi tsunami",
+  "location": {
+    "type": "Point",
+    "coordinates": [105.12, -6.75]
+  },
+  "created_at": { "$date": "2026-10-27T10:31:05Z" }
+}
+```
+
+### 2. Skema Dokumen Pengguna (`users`)
+```json
+{
+  "fcm_token": "eXamPleFCMTokenFrontendPushNotif...",
+  "name": "Budi Santoso",
+  "last_known_location": {
+    "type": "Point",
+    "coordinates": [106.8272, -6.1754]
+  },
+  "updated_at": { "$date": "2026-10-27T08:00:00Z" }
+}
+```
+
+### 3. Indeks MongoDB (`mongodb/init-mongo.js`)
+* **Indeks Geospasial**:
+  * `db.earthquakes.createIndex({ "location": "2dsphere" });`
+  * `db.users.createIndex({ "last_known_location": "2dsphere" });`
+* **Compound Index**:
+  * `db.earthquakes.createIndex({ "datetime": -1, "magnitude": -1 });`
+* **Unique Index**:
+  * `db.earthquakes.createIndex({ "event_id": 1 }, { unique: true });`
+
+---
+
+## 🛠 Prerequisites (Persyaratan Sistem)
+
+Sebelum memulai, pastikan perangkat Anda telah terpasang dependensi berikut:
+
+1. **Docker Engine** (v24.0+) & **Docker Compose** (v2.20+)
+2. **WSL2** (khusus pengguna Windows, direkomendasikan Ubuntu 22.04 / 24.04 / 26.04 LTS)
+3. **Node.js** (v18+) & **npm** (opsional, jika ingin running frontend secara lokal tanpa Docker)
+4. **Go** (v1.22+) & **Python** (v3.10+) (opsional, untuk pengembangan lokal)
+
+---
+
+## Struktur Proyek
+
+```text
+awasgempa/
+├── .env.example               # Template variabel lingkungan
+├── docker-compose.yml         # Konfigurasi Orchestration 5 Kontainer
+├── mongodb/
+│   └── init-mongo.js          # Script inisialisasi DB & Indexing MongoDB
+├── etl/
+│   ├── Dockerfile             # Container ETL Python
+│   ├── requirements.txt       # Dependencies Python (pymongo, boto3, pandas, dll)
+│   ├── script.py              # Script ETL Polling Real-time API BMKG
+│   ├── import_historical.py   # Script Ingestion Batch Data Historis (TSV)
+│   └── katalog_gempa_v2.tsv   # Dataset Historis Gempa Indonesia (2008-2026)
+├── airflow/
+│   └── dags/
+│       └── earthquake_dag.py  # Airflow DAG for Scheduled Ingestion
+├── backend/
+│   ├── Dockerfile             # Multi-stage build Go Backend
+│   ├── go.mod                 # Go module file
+│   └── main.go                # REST API Service & Evacuation Engine
+└── frontend/
+    ├── Dockerfile             # Vue 3 Nginx Production Build
+    ├── package.json           # Node Dependencies (Leaflet, Vue, Vite)
+    ├── vite.config.js
+    └── src/                   # Master Code UI Vue 3 Component & Maps
+```
+
+---
+
+## Langkah Setup & Instalasi
+
+### 1. Clone Repositori & Konfigurasi Variabel Lingkungan
+```bash
+git clone https://github.com/username/awasgempa.git
+cd awasgempa
+
+# Salin berkas lingkungan
+cp .env.example .env
+```
+
+### 2. Jalankan Seluruh Cluster dengan Docker Compose
+Jalankan perintah berikut untuk mengonstruksi image dan menjalankan seluruh kontainer di latar belakang (*detached mode*):
+
+```bash
+docker compose up -d --build
+```
+
+### 3. Verifikasi Status Kontainer
+Pastikan kelima kontainer telah berjalan (*running/healthy*):
+```bash
+docker compose ps
+```
+
+---
+
+## Eksekusi Import Data Historis
+
+Proyek ini dilengkapi berkas `katalog_gempa_v2.tsv` dari [https://gempa.kekavigi.xyz/](https://gempa.kekavigi.xyz/) yang memuat ~181.000 data historis gempa bumi Indonesia periode 1 November 2008 hingga 20 November 2026.
+
+Untuk memuat dataset historis ini ke dalam SeaweedFS (Staging) dan MongoDB:
+
+```bash
+# Eksekusi script import historis di dalam kontainer Airflow/ETL
+docker compose exec airflow python /opt/airflow/etl/import_historical.py
+```
+
+*Skrip ini akan memproses data dalam batch 5.000 dokumen dan melakukan upsert ke MongoDB berbasis `event_id` secara efisien.*
+
+---
+
+## Daftar Port & Layanan
+
+Setelah seluruh kontainer aktif, Anda dapat mengakses layanan berikut melalui peramban web:
+
+| Layanan | Deskripsi | URL / Endpoint | Credentials |
+| :--- | :--- | :--- | :--- |
+| **Frontend Web** | Dashboard Interaktif & Peta Leaflet | `http://localhost:5173` | - |
+| **Backend REST API** | Service API GoLang | `http://localhost:8000/health` | - |
+| **Apache Airflow** | Workflow Orchestrator UI | `http://localhost:8085` | User: `airflow` \| Pass: `airflow_password` |
+| **SeaweedFS S3 API** | Object Storage Staging Endpoint | `http://localhost:8333` | AccessKey: `any` \| Secret: `any` |
+| **SeaweedFS Master** | Master Admin UI | `http://localhost:9333` | - |
+| **MongoDB** | Database Engine | `mongodb://localhost:27017` | User: `admin` \| Pass: `password123` |
+
+---
+
+## Anggota Kelompok
+
+**Tugas Akhir Mata Kuliah Basis Data Lanjut (Gasal 2026/2027)**  
+*Fakultas Ilmu Komputer, Universitas Indonesia*
+
+| Nama | NPM |
+| :--- | :--- |
+| **Nathanael Leander Herdanatra** | 2406421320 |
+| **Ardyana Feby Pratiwi** | 2406398274 |
+| **Michael Stephen Daniel Panjaitan** | 2406496321 |
+| **Muhammad Faza Al-Banna** | 2406496082 |
+| **Tasya Nabila Anggita Saragih** | 2406351005 |
