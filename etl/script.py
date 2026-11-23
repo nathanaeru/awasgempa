@@ -33,7 +33,14 @@ def generate_event_id(datetime_str, coordinates_str):
 
 
 def extract_from_bmkg():
-    response = requests.get(BMKG_API_URL, timeout=10)
+    response = requests.get(
+        BMKG_API_URL,
+        headers={
+            "User-Agent": "Mozilla/5.0 (compatible; AwasGempa/1.0)",
+            "Accept": "application/json",
+        },
+        timeout=10,
+    )
     response.raise_for_status()
     return response.json()
 
