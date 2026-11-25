@@ -1,0 +1,795 @@
+openapi: 3.0.3
+info:
+  title: Awas!Gempa Backend
+  version: 1.0.0
+  description: Read API for the BMKG-backed catalogue. Earthquake and effective-window timestamps are UTC; trend buckets use
+    WIB. Notification delivery is not enabled.
+paths:
+  /health:
+    get:
+      operationId: liveness
+      parameters: []
+      responses:
+        '200':
+          description: Live
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - status
+                properties:
+                  status:
+                    type: string
+                    enum:
+                    - ok
+      summary: Liveness
+  /ready:
+    get:
+      operationId: readiness
+      parameters: []
+      responses:
+        '200':
+          description: Ready
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - status
+                properties:
+                  status:
+                    type: string
+                    enum:
+                    - ready
+        '503':
+          description: Not ready
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - status
+                properties:
+                  status:
+                    type: string
+                    enum:
+                    - not_ready
+      summary: Readiness
+  /api/v1/capabilities:
+    get:
+      operationId: capabilities
+      parameters: []
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                - meta
+                properties:
+                  data:
+                    type: object
+                    required:
+                    - region_filter
+                    - location_notifications
+                    - analytics_timezone
+                    properties:
+                      region_filter:
+                        type: boolean
+                      location_notifications:
+                        type: boolean
+                      analytics_timezone:
+                        type: string
+                  meta:
+                    type: object
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/CorrelationID'
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+        '429':
+          $ref: '#/components/responses/HTTP429'
+        '500':
+          $ref: '#/components/responses/HTTP500'
+      summary: Read capabilities
+  /api/v1/earthquakes:
+    get:
+      operationId: listEarthquakes
+      description: Ordered datetime DESC, event_id DESC. Default trailing 30 days, maximum 366 days per query.
+      parameters:
+      - $ref: '#/components/parameters/From'
+      - $ref: '#/components/parameters/To'
+      - $ref: '#/components/parameters/MinMag'
+      - $ref: '#/components/parameters/MaxMag'
+      - $ref: '#/components/parameters/BBox'
+      - $ref: '#/components/parameters/Region'
+      - name: limit
+        in: query
+        description: ''
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 100
+      - name: cursor
+        in: query
+        description: Opaque. Repeat unchanged filters; an omitted time window is recovered from cursor.
+        required: false
+        schema:
+          type: string
+          maxLength: 2048
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                - meta
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Earthquake'
+                  meta:
+                    type: object
+                    required:
+                    - from
+                    - to
+                    - limit
+                    - next_cursor
+                    properties:
+                      from:
+                        type: string
+                        format: date-time
+                      to:
+                        type: string
+                        format: date-time
+                      limit:
+                        type: integer
+                        format: int64
+                      next_cursor:
+                        type: string
+                        nullable: true
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/CorrelationID'
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '429':
+          $ref: '#/components/responses/HTTP429'
+        '500':
+          $ref: '#/components/responses/HTTP500'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+      summary: List earthquake records
+  /api/v1/earthquakes/{event_id}:
+    get:
+      operationId: earthquakeDetail
+      parameters:
+      - name: event_id
+        in: path
+        description: Exact opaque event ID. No slash/control characters.
+        required: true
+        schema:
+          type: string
+          maxLength: 256
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                - meta
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Earthquake'
+                  meta:
+                    type: object
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/CorrelationID'
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '404':
+          $ref: '#/components/responses/HTTP404'
+        '429':
+          $ref: '#/components/responses/HTTP429'
+        '500':
+          $ref: '#/components/responses/HTTP500'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+      summary: Read earthquake detail
+  /api/v1/earthquakes/nearby:
+    get:
+      operationId: nearbyEarthquakes
+      description: Nearest epicenters first; does not estimate shaking or risk.
+      parameters:
+      - $ref: '#/components/parameters/From'
+      - $ref: '#/components/parameters/To'
+      - $ref: '#/components/parameters/MinMag'
+      - $ref: '#/components/parameters/MaxMag'
+      - name: lat
+        in: query
+        description: Latitude
+        required: true
+        schema:
+          type: number
+          minimum: -90
+          maximum: 90
+      - name: lon
+        in: query
+        description: Longitude
+        required: true
+        schema:
+          type: number
+          minimum: -180
+          maximum: 180
+      - name: radius_km
+        in: query
+        description: Surface radius in km
+        required: true
+        schema:
+          type: number
+          minimum: 0
+          exclusiveMinimum: true
+          maximum: 500
+      - name: limit
+        in: query
+        description: ''
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 25
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                - meta
+                properties:
+                  data:
+                    type: array
+                    items:
+                      allOf:
+                      - $ref: '#/components/schemas/Earthquake'
+                      - type: object
+                        required:
+                        - distance_m
+                        properties:
+                          distance_m:
+                            type: integer
+                            format: int64
+                            minimum: 0
+                  meta:
+                    type: object
+                    required:
+                    - from
+                    - to
+                    - limit
+                    - truncated
+                    properties:
+                      from:
+                        type: string
+                        format: date-time
+                      to:
+                        type: string
+                        format: date-time
+                      limit:
+                        type: integer
+                        format: int64
+                      truncated:
+                        type: boolean
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/CorrelationID'
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '429':
+          $ref: '#/components/responses/HTTP429'
+        '500':
+          $ref: '#/components/responses/HTTP500'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+      summary: Find nearby earthquakes
+  /api/v1/analytics/summary:
+    get:
+      operationId: earthquakeSummary
+      description: Counts records, not deduplicated geological events. Max 7,320 elapsed days.
+      parameters:
+      - name: from
+        in: query
+        description: Inclusive explicit-offset time; pair with to. Millisecond precision.
+        required: true
+        schema:
+          type: string
+          format: date-time
+      - name: to
+        in: query
+        description: Exclusive explicit-offset time; pair with from. Millisecond precision.
+        required: true
+        schema:
+          type: string
+          format: date-time
+      - $ref: '#/components/parameters/MinMag'
+      - $ref: '#/components/parameters/MaxMag'
+      - $ref: '#/components/parameters/BBox'
+      - $ref: '#/components/parameters/Region'
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                - meta
+                properties:
+                  data:
+                    type: object
+                    required:
+                    - count
+                    - average_magnitude
+                    - max_magnitude
+                    - latest_event_at
+                    properties:
+                      count:
+                        type: integer
+                        format: int64
+                      average_magnitude:
+                        type: number
+                        nullable: true
+                      max_magnitude:
+                        type: number
+                        nullable: true
+                      latest_event_at:
+                        type: string
+                        format: date-time
+                        nullable: true
+                  meta:
+                    type: object
+                    required:
+                    - from
+                    - to
+                    - timezone
+                    properties:
+                      from:
+                        type: string
+                        format: date-time
+                      to:
+                        type: string
+                        format: date-time
+                      timezone:
+                        type: string
+                        enum:
+                        - Asia/Jakarta
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/CorrelationID'
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '429':
+          $ref: '#/components/responses/HTTP429'
+        '500':
+          $ref: '#/components/responses/HTTP500'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+      summary: Summarize earthquake records
+  /api/v1/analytics/trends:
+    get:
+      operationId: earthquakeTrend
+      description: Zero-fills intersecting buckets including partial edges. Day max 366 days; month max 7,320 days.
+      parameters:
+      - name: from
+        in: query
+        description: Inclusive explicit-offset time; pair with to. Millisecond precision.
+        required: true
+        schema:
+          type: string
+          format: date-time
+      - name: to
+        in: query
+        description: Exclusive explicit-offset time; pair with from. Millisecond precision.
+        required: true
+        schema:
+          type: string
+          format: date-time
+      - $ref: '#/components/parameters/MinMag'
+      - $ref: '#/components/parameters/MaxMag'
+      - $ref: '#/components/parameters/BBox'
+      - $ref: '#/components/parameters/Region'
+      - name: bucket
+        in: query
+        description: Asia/Jakarta calendar buckets.
+        required: true
+        schema:
+          type: string
+          enum:
+          - day
+          - month
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                - meta
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                      - bucket_start
+                      - count
+                      - average_magnitude
+                      - max_magnitude
+                      properties:
+                        bucket_start:
+                          type: string
+                          format: date-time
+                        count:
+                          type: integer
+                          format: int64
+                        average_magnitude:
+                          type: number
+                          nullable: true
+                        max_magnitude:
+                          type: number
+                          nullable: true
+                  meta:
+                    type: object
+                    required:
+                    - from
+                    - to
+                    - timezone
+                    - bucket
+                    properties:
+                      from:
+                        type: string
+                        format: date-time
+                      to:
+                        type: string
+                        format: date-time
+                      timezone:
+                        type: string
+                        enum:
+                        - Asia/Jakarta
+                      bucket:
+                        type: string
+                        enum:
+                        - day
+                        - month
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/CorrelationID'
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '429':
+          $ref: '#/components/responses/HTTP429'
+        '500':
+          $ref: '#/components/responses/HTTP500'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+      summary: Read earthquake trends
+  /api/v1/regions:
+    get:
+      operationId: regions
+      parameters: []
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                - meta
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                      - id
+                      - name
+                      - kind
+                      - parent_id
+                      properties:
+                        id:
+                          type: string
+                        name:
+                          type: string
+                        kind:
+                          type: string
+                          enum:
+                          - province
+                          - city
+                          - island
+                        parent_id:
+                          type: string
+                          nullable: true
+                  meta:
+                    type: object
+                    required:
+                    - available
+                    - version
+                    properties:
+                      available:
+                        type: boolean
+                      version:
+                        type: string
+                        nullable: true
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/CorrelationID'
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+        '429':
+          $ref: '#/components/responses/HTTP429'
+        '500':
+          $ref: '#/components/responses/HTTP500'
+      summary: List region filters
+  /api/v1/me/devices/{installation_id}:
+    parameters:
+    - name: installation_id
+      in: path
+      description: Reserved for future opt-in notification registration.
+      required: true
+      schema:
+        type: string
+    put:
+      operationId: registerDeviceDisabled
+      description: Feature disabled in this release; no storage or outbound send.
+      responses:
+        '503':
+          $ref: '#/components/responses/HTTP503'
+      summary: Register device (disabled)
+    delete:
+      operationId: removeDeviceDisabled
+      description: Feature disabled in this release; no storage or outbound send.
+      responses:
+        '503':
+          $ref: '#/components/responses/HTTP503'
+      summary: Remove device (disabled)
+components:
+  parameters:
+    From:
+      name: from
+      in: query
+      description: Inclusive explicit-offset time; pair with to. Millisecond precision.
+      required: false
+      schema:
+        type: string
+        format: date-time
+    To:
+      name: to
+      in: query
+      description: Exclusive explicit-offset time; pair with from. Millisecond precision.
+      required: false
+      schema:
+        type: string
+        format: date-time
+    MinMag:
+      name: min_magnitude
+      in: query
+      description: Inclusive magnitude lower bound.
+      required: false
+      schema:
+        type: number
+        minimum: -3
+        maximum: 10
+    MaxMag:
+      name: max_magnitude
+      in: query
+      description: Inclusive magnitude upper bound.
+      required: false
+      schema:
+        type: number
+        minimum: -3
+        maximum: 10
+    BBox:
+      name: bbox
+      in: query
+      description: west,south,east,north, inclusive; no antimeridian wrap.
+      required: false
+      schema:
+        type: string
+    Region:
+      name: region_id
+      in: query
+      description: Versioned trusted geometry ID; disabled without approved catalogue.
+      required: false
+      schema:
+        type: string
+  schemas:
+    Earthquake:
+      type: object
+      required:
+      - event_id
+      - datetime
+      - magnitude
+      - depth_km
+      - region
+      - source_note
+      - location
+      properties:
+        event_id:
+          type: string
+        datetime:
+          type: string
+          format: date-time
+        magnitude:
+          type: number
+        depth_km:
+          type: number
+        region:
+          type: string
+        source_note:
+          type: string
+          nullable: true
+        location:
+          type: object
+          required:
+          - type
+          - coordinates
+          properties:
+            type:
+              type: string
+              enum:
+              - Point
+            coordinates:
+              type: array
+              items:
+                type: number
+              minItems: 2
+              maxItems: 2
+              description: '[longitude, latitude]'
+    Error:
+      type: object
+      required:
+      - error
+      - request_id
+      properties:
+        error:
+          type: object
+          required:
+          - code
+          - message
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            fields:
+              type: object
+              additionalProperties:
+                type: string
+        request_id:
+          type: string
+  headers:
+    CorrelationID:
+      schema:
+        type: string
+      description: Server-generated request identifier.
+    NoStore:
+      schema:
+        type: string
+      description: no-store for v1.
+  responses:
+    HTTP429:
+      description: Rate limit
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/CorrelationID'
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+        Retry-After:
+          schema:
+            type: integer
+            minimum: 1
+          description: Seconds before retrying.
+    HTTP500:
+      description: Stored data or internal error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/CorrelationID'
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+    HTTP400:
+      description: Invalid input
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/CorrelationID'
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+    HTTP503:
+      description: Dependency or feature unavailable
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/CorrelationID'
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+    HTTP504:
+      description: Query deadline exceeded
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/CorrelationID'
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+    HTTP404:
+      description: Not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/CorrelationID'
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+servers:
+- url: /
+  description: Same-origin deployment; isolated QA can use its loopback port.
+security: []
