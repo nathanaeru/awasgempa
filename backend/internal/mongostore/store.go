@@ -49,7 +49,6 @@ func New(db *mongo.Database) *Store {
 // collection default can never change ordering or index usage.
 func simpleCollation() *options.Collation { return &options.Collation{Locale: "simple"} }
 
-// mapErr converts a driver or context error into a sanitized sentinel.
 func mapErr(err error) error {
 	var unavailable topology.ServerSelectionError
 	switch {

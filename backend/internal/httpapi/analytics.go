@@ -22,7 +22,6 @@ type bucketDTO struct {
 	MaxMagnitude  *float64 `json:"max_magnitude"`
 }
 
-// cleanMag validates an optional aggregate magnitude; ok=false means corrupt.
 func cleanMag(p *float64, round bool) (*float64, bool) {
 	if p == nil {
 		return nil, true

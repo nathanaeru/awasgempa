@@ -151,7 +151,6 @@ func asQueryError(err error) (quake.QueryError, bool) {
 	return quake.QueryError{}, false
 }
 
-// queryError classifies parser failures into 400 envelopes.
 func queryError(err error) apiError {
 	qe, ok := asQueryError(err)
 	if !ok {

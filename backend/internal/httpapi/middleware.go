@@ -12,7 +12,6 @@ import (
 	"time"
 )
 
-// statusWriter records status/size and whether headers were sent.
 type statusWriter struct {
 	http.ResponseWriter
 	status int
@@ -54,8 +53,6 @@ func newRequestID() string {
 	}
 	return hex.EncodeToString(b[:])
 }
-
-// ---- rate limiter -------------------------------------------------------
 
 const (
 	limiterRate  = 2.0 // tokens/second = 120/min
@@ -146,8 +143,6 @@ func clientKey(remote string) netip.Addr {
 	}
 	return addr
 }
-
-// ---- CORS ---------------------------------------------------------------
 
 const (
 	corsAllowHeaders = "Content-Type, Authorization"

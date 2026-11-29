@@ -58,7 +58,6 @@ func (r *route) allows(m string) bool {
 	return false
 }
 
-// call carries per-request state to handlers.
 type call struct {
 	w     http.ResponseWriter
 	r     *http.Request
