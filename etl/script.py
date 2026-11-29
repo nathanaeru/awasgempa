@@ -7,7 +7,10 @@ from pymongo import MongoClient, UpdateOne
 
 MONGO_URI = os.getenv("MONGO_URI", "mongodb://admin:password123@mongodb:27017")
 SEAWEED_S3_URL = os.getenv("SEAWEED_S3_URL", "http://seaweedfs:8333")
-BMKG_API_URL = "https://data.bmkg.go.id/DataMKG/TEWS/gempadirasakan.json"
+BMKG_API_URLS = [
+    "https://data.bmkg.go.id/DataMKG/TEWS/gempaterkini.json",
+    "https://data.bmkg.go.id/DataMKG/TEWS/gempadirasakan.json",
+]
 
 
 def get_s3_client():
@@ -33,16 +36,19 @@ def generate_event_id(datetime_str, coordinates_str):
 
 
 def extract_from_bmkg():
-    response = requests.get(
-        BMKG_API_URL,
-        headers={
-            "User-Agent": "Mozilla/5.0 (compatible; AwasGempa/1.0)",
-            "Accept": "application/json",
-        },
-        timeout=10,
-    )
-    response.raise_for_status()
-    return response.json()
+    gempa_all = []
+    for url in BMKG_API_URLS:
+        response = requests.get(
+            url,
+            headers={
+                "User-Agent": "Mozilla/5.0 (compatible; AwasGempa/1.0)",
+                "Accept": "application/json",
+            },
+            timeout=10,
+        )
+        response.raise_for_status()
+        gempa_all.extend(response.json().get("Infogempa", {}).get("gempa", []))
+    return {"Infogempa": {"gempa": gempa_all}}
 
 
 def stage_to_seaweedfs(s3_client, raw_data):
@@ -70,7 +76,7 @@ def transform_and_load(raw_data):
     collection = db["earthquakes"]
 
     gempa_list = raw_data.get("Infogempa", {}).get("gempa", [])
-    operations = []
+    operations = {}
 
     for item in gempa_list:
         coordinates_raw = item.get("Coordinates", "0,0").split(",")
@@ -80,6 +86,10 @@ def transform_and_load(raw_data):
         dt_str = item.get("DateTime", "")
         coords_str = item.get("Coordinates", "0,0")
         event_id = generate_event_id(dt_str, coords_str)
+
+        # Duplikat (antar sumber / dalam satu sumber): ambil yang pertama
+        if event_id in operations:
+            continue
 
         try:
             dt_obj = datetime.fromisoformat(dt_str)
@@ -100,12 +110,12 @@ def transform_and_load(raw_data):
             "created_at": datetime.now(timezone.utc),
         }
 
-        operations.append(
-            UpdateOne({"event_id": event_id}, {"$setOnInsert": document}, upsert=True)
+        operations[event_id] = UpdateOne(
+            {"event_id": event_id}, {"$setOnInsert": document}, upsert=True
         )
 
     if operations:
-        collection.bulk_write(operations, ordered=False)
+        collection.bulk_write(list(operations.values()), ordered=False)
 
 
 def run_pipeline():
