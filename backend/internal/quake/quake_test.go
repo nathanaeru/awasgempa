@@ -61,6 +61,10 @@ func TestParseListDefaultsAndFilters(t *testing.T) {
 	if err != nil || MillisUTC(f.From) != "2025-12-31T17:00:00.000Z" || MillisUTC(f.To) != "2026-01-01T17:00:00.123Z" {
 		t.Fatalf("%v %v", err, f)
 	}
+	f, _, _, err = ParseList(q(t, "from=2026-01-02T00:00:00%2B23:59&to=2026-01-02T00:00:00-23:59"), now)
+	if err != nil || MillisUTC(f.From) != "2026-01-01T00:01:00.000Z" || MillisUTC(f.To) != "2026-01-02T23:59:00.000Z" {
+		t.Fatalf("offset boundary: %v %v", err, f)
+	}
 }
 
 func TestParseListRejects(t *testing.T) {
@@ -73,6 +77,8 @@ func TestParseListRejects(t *testing.T) {
 		"empty value":       "limit=",
 		"no offset":         "from=2026-01-01T00:00:00&to=2026-01-02T00:00:00",
 		"plus decoded":      "from=2026-01-01T00:00:00+07:00&to=2026-01-02T00:00:00Z",
+		"offset hour 24":    "from=2026-01-02T00:00:00%2B24:00&to=2026-01-03T00:00:00Z",
+		"offset minute 60":  "from=2026-01-01T00:00:00Z&to=2026-01-02T00:00:00-07:60",
 		"micro":             "from=2026-01-01T00:00:00.1234Z&to=2026-01-02T00:00:00Z",
 		"date only":         "from=2026-01-01&to=2026-01-02",
 		"reversed":          "from=2026-01-02T00:00:00Z&to=2026-01-01T00:00:00Z",

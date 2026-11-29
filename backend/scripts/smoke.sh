@@ -31,6 +31,9 @@ get -G "$p/analytics/trends" "${window[@]}" --data-urlencode bucket=day | jq -e 
 get -G "$p/earthquakes" "${window[@]}" --data-urlencode region_id=demo-province --data-urlencode bbox=106,-7,107,-6 | jq -e '[.data[].event_id] == ["demo-b","demo-a"]' >/dev/null
 get -G "$p/earthquakes" "${window[@]}" --data-urlencode min_magnitude=9 | jq -e '.data == [] and .meta.next_cursor == null' >/dev/null
 status 400 invalid_query -G "$p/earthquakes" --data-urlencode "from=$from"
+get -G "$p/earthquakes" --data-urlencode from=2026-01-01T00:00:00+07:00 --data-urlencode "to=$to" | jq -e '.meta.from == "2025-12-31T17:00:00.000Z" and ([.data[].event_id] == ["demo-c","demo-b","demo-a"])' >/dev/null
+status 400 invalid_query -G "$p/earthquakes" --data-urlencode from=2026-01-02T00:00:00+24:00 --data-urlencode "to=$to"
+status 400 invalid_query -G "$p/earthquakes" --data-urlencode "from=$from" --data-urlencode to=2026-01-02T00:00:00-07:60
 status 400 invalid_query -G "$p/earthquakes" --data-urlencode limit=1 --data-urlencode limit=2
 status 400 invalid_cursor -G "$p/earthquakes" --data-urlencode "cursor=$cursor" --data-urlencode min_magnitude=1
 status 400 unknown_region -G "$p/earthquakes" --data-urlencode region_id=not-found
