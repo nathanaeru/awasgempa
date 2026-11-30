@@ -535,6 +535,9 @@ func TestStoreReceivesRegionFromRegistryOnly(t *testing.T) {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
 	rec = e.do("GET", "/api/v1/earthquakes?"+window, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
 	if e.st.lastFilter.Geometry != nil || e.st.lastFilter.RegionVersion != "" {
 		t.Fatal("geometry set without region_id")
 	}
