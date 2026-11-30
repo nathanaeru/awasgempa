@@ -106,9 +106,7 @@ func (s *Store) Nearby(ctx context.Context, f quake.Filter, p quake.Point, maxMe
 		return nil, err
 	}
 	project := bson.D{{Key: "distance_m_raw", Value: 1}}
-	for _, e := range publicProjection {
-		project = append(project, e)
-	}
+	project = append(project, publicProjection...)
 	pipeline := mongo.Pipeline{
 		{{Key: "$geoNear", Value: bson.D{
 			{Key: "near", Value: bson.D{
