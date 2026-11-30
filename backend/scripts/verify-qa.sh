@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname -- "${BASH_SOURCE[0]}")/../.."
-export COMPOSE_PROJECT_NAME="awsgempa-qa-$(date +%s)-$$"
+COMPOSE_PROJECT_NAME="awsgempa-qa-$(date +%s)-$$"
+export COMPOSE_PROJECT_NAME
 qa() { docker compose -p "$COMPOSE_PROJECT_NAME" -f backend/compose.qa.yml "$@"; }
 trap 'qa down --remove-orphans' EXIT
 qa config --quiet
@@ -11,7 +12,7 @@ qa up -d api
 port=$(qa port api 8000)
 [[ "$port" =~ ^127[.]0[.]0[.]1:[0-9]+$ ]]
 base="http://$port"
-for attempt in {1..40}; do
+for ((attempt = 0; attempt < 40; attempt++)); do
   if curl -fsS --max-time 2 "$base/health" >/dev/null 2>&1; then break; fi
   sleep 1
 done
