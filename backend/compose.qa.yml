@@ -1,0 +1,34 @@
+services:
+  mongo:
+    image: mongo:8.0
+    command: ["--bind_ip_all"]
+    tmpfs: ["/data/db", "/data/configdb"]
+    volumes: ["./testdata:/fixtures:ro"]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "if (!db.adminCommand({ping: 1}).ok) quit(1)"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  api:
+    build: .
+    environment:
+      PORT: "8000"
+      MONGO_URI: mongodb://mongo:27017
+      MONGO_DB: earthquake_db
+      NOTIFICATIONS_MODE: "off"
+      REGIONS_FILE: /fixtures/regions.json
+      CORS_ORIGINS: http://localhost:5173
+    depends_on:
+      mongo: { condition: service_healthy }
+    volumes: ["./testdata:/fixtures:ro"]
+    ports: ["127.0.0.1::8000"]
+  test:
+    image: golang:1.27.4
+    profiles: ["tools"]
+    working_dir: /work
+    volumes: [".:/work:ro"]
+    environment:
+      GOTOOLCHAIN: local
+      AWG_TEST_MONGO_URI: mongodb://mongo:27017
+    depends_on:
+      mongo: { condition: service_healthy }
