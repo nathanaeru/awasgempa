@@ -6,9 +6,14 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "mock": "node dev/mock-api.mjs"
   },
   "dependencies": {
+    "@fontsource-variable/archivo": "^5.3.1",
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
+    "leaflet": "^1.9.4",
+    "leaflet.heat": "^1.0.1",
     "vue": "^3.5.44"
   },
   "devDependencies": {
