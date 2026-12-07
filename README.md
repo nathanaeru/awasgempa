@@ -161,14 +161,20 @@ Jalankan perintah berikut untuk mengonstruksi image dan menjalankan seluruh kont
 
 ```bash
 docker compose up -d --build
+
+# Wajib sebelum memakai API; aman dijalankan ulang setelah pembaruan skema backend
+docker compose run --rm backend migrate
 ```
 
 ### 3. Verifikasi Status Kontainer
-Pastikan kelima kontainer telah berjalan (*running/healthy*):
+Pastikan kontainer berjalan dan backend siap:
 ```bash
 docker compose ps
+curl http://localhost:8000/ready
 ```
 
+### 4. Menjalankan Aplikasi Frontend
+Buka web browser pada alamat [http://localhost:5173](http://localhost:5173) untuk mengakses halaman frontend aplikasi.
 ---
 
 ## Eksekusi Import Data Historis
