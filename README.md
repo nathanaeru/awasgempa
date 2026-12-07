@@ -175,6 +175,7 @@ curl http://localhost:8000/ready
 
 ### 4. Menjalankan Aplikasi Frontend
 Buka web browser pada alamat [http://localhost:5173](http://localhost:5173) untuk mengakses halaman frontend aplikasi.
+
 ---
 
 ## Eksekusi Import Data Historis
