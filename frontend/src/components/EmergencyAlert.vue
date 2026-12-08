@@ -87,7 +87,7 @@ function showOnMap() {
 .ea__act { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; }
 .ea .btn { border-radius: 999px; min-height: 50px; padding: 8px 22px; font-size: 0.95rem; border-color: var(--fg); color: var(--fg); background: transparent; box-shadow: none; }
 .ea .btn:hover { background: var(--fg); color: var(--bg); }
-.ea__ok { background: var(--fg); color: var(--bg) !important; }
+.ea__ok { background: var(--fg); color: var(--fg) !important; }
 .ea__ok:hover { background: transparent !important; color: var(--fg) !important; }
 .ea__disc { font-size: 0.76rem; opacity: 0.85; max-width: 70ch; }
 
