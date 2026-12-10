@@ -2,6 +2,7 @@
 // Mode layar penuh untuk presentasi/dashboard dinding: peta besar, gempa terbaru raksasa, sorotan otomatis.
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import QuakeMap from './QuakeMap.vue'
+import QuakeDetail from './QuakeDetail.vue'
 import { app, demoQuake, items, list, selectQuake, setTheme } from '../store.js'
 import { DAY_MS, depthStep, fmtMag, formatNumber, magStep, relativeTime } from '../lib/format.js'
 
@@ -50,7 +51,8 @@ onBeforeUnmount(() => { clearInterval(t1); clearInterval(t2); document.removeEve
     </header>
 
     <aside class="tv__side">
-      <section class="tv__now" v-if="latest">
+      <QuakeDetail v-if="app.selected" />
+      <section class="tv__now" v-else-if="latest">
         <p class="chip chip--signal">Gempa terbaru</p>
         <p class="tv__num disp" :style="{ color: step.color }">{{ fmtMag(latest.magnitude) }}</p>
         <p class="tv__reg">{{ latest.region || 'Wilayah tidak tercatat' }}</p>
