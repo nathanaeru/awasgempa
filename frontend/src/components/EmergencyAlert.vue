@@ -4,7 +4,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import Halftone from './Halftone.vue'
 import { watcher, dismissAlert } from '../alerts.js'
 import { selectQuake } from '../store.js'
-import { LEVELS, DISCLAIMER, TSUNAMI_NOTE } from '../lib/risk.js'
+import { LEVELS, catalog } from '../lib/risk.js'
 import { fmtMag, formatDistance, formatDuration, formatWIB, relativeTime } from '../lib/format.js'
 
 const a = computed(() => watcher.alert)
@@ -42,20 +42,20 @@ function showOnMap() {
           Gempa M {{ fmtMag(a.mag) }}, {{ formatDistance(a.km * 1000) }} ke {{ a.dir }} dari {{ a.place }}.
           <template v-if="a.level >= 1">Guncangan diperkirakan sampai sekitar {{ formatDuration(a.eta) }} setelah gempa terjadi.</template>
         </p>
-        <p class="ea__meta tnum">{{ a.region || 'Wilayah tidak tercatat' }} · kedalaman {{ Math.round(a.depth) }} km · {{ relativeTime(a.quakeAt, Date.now()) }} ({{ formatWIB(a.quakeAt) }})</p>
+        <p class="ea__meta tnum">{{ a.region || 'Wilayah tidak tercatat' }} · kedalaman {{ Math.round(a.depth) }} km · {{ relativeTime(a.quakeAt, Date.now()) }} ({{ formatWIB(a.quakeAt) }})<template v-if="a.sig"> · perkiraan guncangan SIG {{ a.sig.scale }} ({{ a.sig.name }}), MMI ≈ {{ a.mmi }}</template></p>
 
         <div class="ea__plan">
-          <section v-if="lv.plan.during.length" aria-label="Saat guncangan">
+          <section v-if="a.plan.during.length" aria-label="Saat guncangan">
             <h3>Saat guncangan</h3>
-            <ul><li v-for="t in lv.plan.during" :key="t">{{ t }}</li></ul>
+            <ul><li v-for="t in a.plan.during" :key="t">{{ t }}</li></ul>
           </section>
-          <section v-if="lv.plan.after.length" aria-label="Setelah berhenti">
+          <section v-if="a.plan.after.length" aria-label="Setelah berhenti">
             <h3>Setelah berhenti</h3>
-            <ul><li v-for="t in lv.plan.after" :key="t">{{ t }}</li></ul>
+            <ul><li v-for="t in a.plan.after" :key="t">{{ t }}</li></ul>
           </section>
-          <section v-if="a.tsunami" class="ea__tsu" aria-label="Potensi tsunami">
+          <section v-if="a.tsunami && a.tsunamiAdvice" class="ea__tsu" aria-label="Potensi tsunami">
             <h3>Dekat pantai?</h3>
-            <p>{{ TSUNAMI_NOTE }}</p>
+            <p>{{ a.tsunamiAdvice }}</p>
           </section>
         </div>
 
@@ -64,7 +64,7 @@ function showOnMap() {
           <button class="btn ea__ghost" type="button" @click="showOnMap">Lihat di peta</button>
           <a v-if="a.level >= 3" class="btn ea__ghost" href="tel:112">Hubungi 112</a>
         </div>
-        <p class="ea__disc">{{ DISCLAIMER }}</p>
+        <p class="ea__disc">{{ catalog.disclaimer }}</p>
       </div>
     </div>
   </Transition>
@@ -87,8 +87,13 @@ function showOnMap() {
 .ea__act { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; }
 .ea .btn { border-radius: 999px; min-height: 50px; padding: 8px 22px; font-size: 0.95rem; border-color: var(--fg); color: var(--fg); background: transparent; box-shadow: none; }
 .ea .btn:hover { background: var(--fg); color: var(--bg); }
-.ea__ok { background: var(--fg); color: var(--bg) !important; }
-.ea__ok:hover { background: transparent !important; color: var(--fg) !important; }
+.ea .btn.ea__ok,
+.ea .btn.ea__ghost { background: transparent; color: var(--fg); }
+.ea .btn.ea__ok:hover,
+.ea .btn.ea__ghost:hover,
+.ea .btn.ea__ok:active,
+.ea .btn.ea__ghost:active { background: var(--fg); color: var(--bg); }
+.ea .btn:focus-visible { outline: 3px solid var(--fg); outline-offset: 3px; }
 .ea__disc { font-size: 0.76rem; opacity: 0.85; max-width: 70ch; }
 
 /* Satu momen: layar "menghantam" masuk. Tidak ada gerak lain yang berulang. */

@@ -25,7 +25,7 @@ async function enableNotif() {
   if (p === 'granted') testMsg.value = (await sendTestNotification()) ? 'Notifikasi uji terkirim. Cek bilah notifikasi perangkatmu.' : ''
 }
 async function testNotif() { testMsg.value = (await sendTestNotification()) ? 'Notifikasi uji terkirim.' : 'Izinkan notifikasi dulu.' }
-const LV_OPTS = [{ v: 1, label: 'Perhatian' }, { v: 2, label: 'Waspada' }, { v: 3, label: 'Bahaya' }]
+const LV_OPTS = [{ v: 1, label: 'Waspada' }, { v: 2, label: 'Siaga' }, { v: 3, label: 'Awas' }]
 </script>
 
 <template>

@@ -4,7 +4,7 @@ import QuakeMap from './QuakeMap.vue'
 import { api, iso, num } from '../lib/api.js'
 import { CITIES } from '../lib/regions.js'
 import { DAY_MS, fmtMag, formatDistance, formatWIB, magStep, relativeTime } from '../lib/format.js'
-import { DIST_BANDS, DISCLAIMER, LEVELS, MATRIX, TSUNAMI_NOTE, levelFor, needsTsunamiNote } from '../lib/risk.js'
+import { LEVELS, catalog, levelOfSig, levelStyle, useCatalog } from '../lib/risk.js'
 import WatchPanel from './WatchPanel.vue'
 import { app, selectQuake } from '../store.js'
 import { MAX_SAVED, addPlace, me, removePlace, setMyLoc, useMyGps, watcher } from '../alerts.js'
@@ -47,7 +47,8 @@ const lookback = ref('7d')
 const minMag = ref(3)
 const LOOKBACKS = [{ id: '24h', label: '24 jam', ms: DAY_MS }, { id: '7d', label: '7 hari', ms: 7 * DAY_MS }, { id: '30d', label: '30 hari', ms: 30 * DAY_MS }]
 
-const res = reactive({ loading: false, error: null, items: [], truncated: false, version: 0 })
+// entries: hasil /risk untuk rentang yang dipilih (daftar). verdict/trigger: hasil /risk untuk 24 jam terakhir (status).
+const res = reactive({ loading: false, error: null, items: [], entries: [], verdict: null, trigger: null, truncated: false, version: 0 })
 let ctl, timer
 async function search() {
   if (!loc.value) return
@@ -57,18 +58,27 @@ async function search() {
   try {
     const to = new Date(Math.floor(Date.now() / 1000) * 1000)
     const from = new Date(to.getTime() - LOOKBACKS.find((l) => l.id === lookback.value).ms)
-    const r = await api.nearby({
-      lat: num(loc.value.lat, 4), lon: num(loc.value.lon, 4), radius_km: num(radius.value, 0),
-      from: iso(from), to: iso(to), limit: 100,
-      ...(minMag.value != null ? { min_magnitude: num(minMag.value, 1) } : {}),
-    }, { signal: mine.signal })
-    res.items = r.data
-    res.truncated = r.meta.truncated
+    const base = { lat: num(loc.value.lat, 4), lon: num(loc.value.lon, 4), radius_km: num(radius.value, 0) }
+    // Daftar memakai rentang pilihanmu; status selalu 24 jam terakhir (bawaan backend). 'Semua' = min_magnitude 0.
+    const [list, now] = await Promise.all([
+      api.risk({ ...base, from: iso(from), to: iso(to), limit: 100, min_magnitude: minMag.value != null ? num(minMag.value, 1) : 0 }, { signal: mine.signal }),
+      api.risk(base, { signal: mine.signal }),
+    ])
+    if (ctl !== mine) return
+    useCatalog(now.data)
+    res.entries = list.data.assessments
+    res.items = list.data.assessments.map((i) => i.event)
+    res.verdict = now.data
+    res.trigger = now.data.assessments.find((i) => i.event.event_id === now.data.trigger_event_id) ?? null
+    res.truncated = list.meta.truncated
     res.version++
   } catch (e) {
     if (e.name === 'AbortError') return
     res.error = e.message
     res.items = []
+    res.entries = []
+    res.verdict = null
+    res.trigger = null
   } finally {
     if (ctl === mine) res.loading = false
   }
@@ -78,21 +88,19 @@ watch(radius, () => { clearTimeout(timer); timer = setTimeout(search, 450) })
 onBeforeUnmount(() => { ctl?.abort(); clearTimeout(timer) })
 
 // ---- Hasil + level ----
-const rows = computed(() => res.items.map((q) => {
-  const km = q.distance_m / 1000
-  const level = levelFor(q.magnitude, km, q.depth_km)
-  return { ...q, km, level, recent: app.now - new Date(q.datetime).getTime() <= DAY_MS }
-}))
-const trigger = computed(() => {
-  const recent = rows.value.filter((r) => r.recent)
-  if (!recent.length) return null
-  return recent.reduce((best, r) => (r.level > best.level || (r.level === best.level && r.km < best.km) ? r : best))
+// Level, kelas SIG, dan panduan semuanya datang dari backend; di sini hanya ditampilkan.
+const rows = computed(() => res.entries.map(({ event, assessment }) => ({
+  ...event, assessment, evaluated: assessment.evaluated, recent: app.now - new Date(event.datetime).getTime() <= DAY_MS,
+})))
+const trigger = computed(() => res.trigger?.event ?? null)
+const sig = computed(() => res.trigger?.assessment.sig ?? null)
+const status = computed(() => {
+  const v = res.verdict
+  if (!v) return { ...LEVELS[0], headline: 'Memeriksa gempa di sekitar lokasi…', actions: [] }
+  return { label: v.level.label, color: v.level.color, text: v.level.text_color, headline: v.headline, actions: v.instructions }
 })
-const status = computed(() => LEVELS[trigger.value?.level ?? 0])
-const tsunami = computed(() => trigger.value && needsTsunamiNote(trigger.value.magnitude, trigger.value.depth_km, trigger.value.level))
+const tsunamiAdvice = computed(() => res.verdict?.tsunami?.advice ?? '')
 const user = computed(() => (loc.value ? { lat: loc.value.lat, lon: loc.value.lon } : null))
-
-const MAG_COLS = ['< 4,5', '4,5 – 5,9', '6,0 – 6,9', '≥ 7']
 </script>
 
 <template>
@@ -143,8 +151,9 @@ const MAG_COLS = ['< 4,5', '4,5 – 5,9', '6,0 – 6,9', '≥ 7']
         <h2 class="status__lv disp">{{ status.label }}</h2>
         <p class="status__hd">{{ status.headline }}</p>
         <p v-if="trigger" class="status__trig tnum">Dipicu gempa M {{ fmtMag(trigger.magnitude) }}, {{ formatDistance(trigger.distance_m) }} dari lokasi, {{ relativeTime(trigger.datetime, app.now) }}</p>
-        <ul class="status__acts"><li v-for="a in status.actions" :key="a">{{ a }}</li><li v-if="tsunami">{{ TSUNAMI_NOTE }}</li></ul>
-        <p class="status__disc">{{ DISCLAIMER }}</p>
+        <p v-if="sig" class="status__trig tnum">Perkiraan guncangan: SIG {{ sig.scale }} · {{ sig.name }} (MMI ≈ {{ res.trigger.assessment.mmi }})</p>
+        <ul class="status__acts"><li v-for="a in status.actions" :key="a">{{ a }}</li><li v-if="tsunamiAdvice">{{ tsunamiAdvice }}</li></ul>
+        <p class="status__disc">{{ res.verdict?.disclaimer ?? catalog.disclaimer }}</p>
       </section>
 
       <section class="panel card" aria-label="Tempat tersimpan">
@@ -168,14 +177,17 @@ const MAG_COLS = ['< 4,5', '4,5 – 5,9', '6,0 – 6,9', '≥ 7']
 
       <details class="panel card matrix">
         <summary>Bagaimana status dihitung?</summary>
-        <p class="muted small">Status memakai gempa dalam 24 jam terakhir. Level tertinggi menentukan status. Gempa di bawah M 3,5 dianggap aman; gempa sangat dalam (300 km atau lebih) diturunkan satu level.</p>
-        <div class="mx" role="table" aria-label="Matriks jarak dan magnitudo">
-          <div class="mx__r mx__h" role="row"><span role="columnheader">Jarak \ Magnitudo</span><span v-for="c in MAG_COLS" :key="c" role="columnheader">{{ c }}</span></div>
-          <div v-for="(row, i) in MATRIX" :key="i" class="mx__r" role="row">
-            <span role="rowheader">≤ {{ DIST_BANDS[i] }} km</span>
-            <span v-for="(lv, j) in row" :key="j" role="cell" :style="{ background: LEVELS[lv].color, color: LEVELS[lv].text }">{{ LEVELS[lv].label }}</span>
+        <p class="muted small">Status memakai gempa dalam 24 jam terakhir; tingkat tertinggi menentukan status. Server memperkirakan percepatan tanah (PGA) di lokasimu dari magnitudo, kedalaman, dan jarak (Fukushima &amp; Tanaka 1990), lalu mengelompokkannya ke skala SIG-BMKG. Gempa di bawah M 5,0 di luar rentang model sehingga tidak dinilai. Nama tingkat adalah kebijakan aplikasi, bukan klasifikasi resmi BMKG.</p>
+        <div v-if="catalog.sigScale.length" class="mx" role="table" aria-label="Skala SIG-BMKG dan tingkat peringatan">
+          <div class="mx__r mx__h" role="row"><span role="columnheader">Skala SIG</span><span role="columnheader">MMI</span><span role="columnheader">PGA</span><span role="columnheader">Tingkat</span></div>
+          <div v-for="s in catalog.sigScale" :key="s.scale" class="mx__r" role="row">
+            <span role="rowheader">{{ s.scale }} · {{ s.name }}</span>
+            <span role="cell" class="mx__n">{{ s.mmi }}</span>
+            <span role="cell" class="mx__n tnum">≥ {{ s.pga_gal_min }} gal</span>
+            <span role="cell" :style="levelStyle(levelOfSig(s.scale))">{{ levelOfSig(s.scale).label }}</span>
           </div>
         </div>
+        <p v-else class="muted small">Tabel muncul setelah data dimuat.</p>
       </details>
     </div>
 
@@ -198,7 +210,8 @@ const MAG_COLS = ['< 4,5', '4,5 – 5,9', '6,0 – 6,9', '≥ 7']
             <button type="button" class="row" :class="{ sel: app.selected?.event_id === r.event_id }" @click="selectQuake(r)">
               <span class="mag" :style="{ background: magStep(r.magnitude).color, color: magStep(r.magnitude).text, '--glow': magStep(r.magnitude).color }">{{ fmtMag(r.magnitude) }}</span>
               <span class="row__b"><span class="row__r">{{ r.region || 'Wilayah tidak tercatat' }}</span><span class="muted small tnum">{{ formatDistance(r.distance_m) }} · {{ Math.round(r.depth_km) }} km dalam · {{ relativeTime(r.datetime, app.now) }}</span></span>
-              <span class="pill" :style="{ background: LEVELS[r.level].color, color: LEVELS[r.level].text }" :title="r.recent ? 'Dihitung untuk status saat ini' : 'Lebih dari 24 jam lalu: hanya riwayat'">{{ LEVELS[r.level].label }}</span>
+              <span v-if="r.evaluated" class="pill" :style="levelStyle(r.assessment.level)" :title="r.recent ? 'Dihitung untuk status saat ini' : 'Lebih dari 24 jam lalu: hanya riwayat'">{{ r.assessment.level.label }}</span>
+              <span v-else class="pill pill--na" :title="r.assessment.reason">Tidak dinilai</span>
             </button>
           </li>
         </ul>
@@ -244,7 +257,8 @@ hr { border: 0; border-top: 2px dashed var(--line); margin: 2px 0; width: 100%; 
 
 .matrix summary { cursor: pointer; font-family: var(--font-display); font-weight: 800; font-variation-settings: 'wdth' 74; font-size: 1.05rem; }
 .mx { display: grid; gap: 4px; font-size: 0.72rem; font-weight: 800; overflow-x: auto; }
-.mx__r { display: grid; grid-template-columns: 78px repeat(4, minmax(60px, 1fr)); gap: 4px; align-items: stretch; }
+.mx__r { display: grid; grid-template-columns: minmax(120px, 1.7fr) minmax(54px, 0.7fr) minmax(78px, 1fr) minmax(64px, 1fr); gap: 4px; align-items: stretch; }
+.mx__n { background: var(--surface-2); color: var(--ink-2); font-family: var(--font-mono); font-weight: 700; }
 .mx__r span { padding: 8px 6px; border-radius: 10px; text-align: center; }
 .mx__h span { border-color: transparent; color: var(--ink-3); padding: 2px 6px; font-family: var(--font-mono); font-size: 0.64rem; text-transform: none; }
 .mx__r span[role='rowheader'] { border-color: transparent; color: var(--ink-2); text-align: left; font-family: var(--font-mono); }
@@ -263,5 +277,6 @@ hr { border: 0; border-top: 2px dashed var(--line); margin: 2px 0; width: 100%; 
 .row__b { display: grid; min-width: 0; flex: 1; }
 .row__r { font-weight: 750; font-size: 0.9rem; line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .pill { flex: none; padding: 3px 11px; border-radius: 999px; font-size: 0.72rem; font-weight: 800; }
+.pill--na { background: var(--surface-2); color: var(--ink-3); border: 1px dashed var(--line); }
 @media (max-width: 980px) { .lk { grid-template-columns: 1fr; } .lk__map { height: 340px; } }
 </style>

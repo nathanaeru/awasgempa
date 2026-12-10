@@ -94,6 +94,8 @@ export const api = {
   earthquakes: (p, o) => request('/api/v1/earthquakes', p, o),
   detail: (id, o) => request(`/api/v1/earthquakes/${encodeURIComponent(id)}`, {}, o),
   nearby: (p, o) => request('/api/v1/earthquakes/nearby', p, o),
+  // Penilaian risiko di sebuah lokasi (rule engine backend). Tanpa from/to dipakai 24 jam terakhir.
+  risk: (p, o) => request('/api/v1/risk', p, o),
   summary: (p, o) => request('/api/v1/analytics/summary', p, o),
   trends: (p, o) => request('/api/v1/analytics/trends', p, o),
   // Pendaftaran perangkat untuk push (opt-in). Backend rilis ini masih menjawab 503 notifications_disabled.

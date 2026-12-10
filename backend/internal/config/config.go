@@ -13,11 +13,13 @@ type Config struct {
 	MongoURI    string
 	MongoDB     string
 	RegionsFile string
-	Origins     []string
+	// EvacuationRulesFile optionally overrides the embedded evacuation rules.
+	EvacuationRulesFile string
+	Origins             []string
 }
 
 func Load(getenv func(string) string) (Config, error) {
-	c := Config{Port: getenv("PORT"), MongoURI: getenv("MONGO_URI"), MongoDB: getenv("MONGO_DB"), RegionsFile: getenv("REGIONS_FILE")}
+	c := Config{Port: getenv("PORT"), MongoURI: getenv("MONGO_URI"), MongoDB: getenv("MONGO_DB"), RegionsFile: getenv("REGIONS_FILE"), EvacuationRulesFile: getenv("EVACUATION_RULES_FILE")}
 	if c.Port == "" {
 		c.Port = "8000"
 	}

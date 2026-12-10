@@ -1,13 +1,13 @@
 // Pemantau lokasi + peringatan darurat, seluruhnya di browser.
 //
-// Kenapa di frontend? Backend saat ini sengaja mematikan notifikasi (/me/devices -> 503,
-// capabilities.location_notifications = false) dan belum punya rule engine. Modul ini menutup
-// celah itu dulu: tracking GPS, pencocokan jarak/magnitudo, notifikasi sistem, dan modal darurat.
-// Begitu backend siap, cukup ganti `checkNow()` dengan push dari server; antarmukanya tetap sama.
+// Penilaian level dikerjakan rule engine backend (GET /api/v1/risk). Push notification dari server
+// belum ada (/me/devices -> 503, capabilities.location_notifications = false), jadi modul ini
+// menjalankan pemeriksaan berkala dari browser: tracking GPS, memanggil /risk, notifikasi sistem,
+// dan modal darurat. Begitu push server siap, cukup ganti `checkNow()`; antarmukanya tetap sama.
 import { reactive } from 'vue'
 import { api, iso, num } from './lib/api.js'
-import { LEVELS, assess, levelFor } from './lib/risk.js'
-import { destination, fmtMag, formatDistance, haversineKm } from './lib/format.js'
+import { LEVELS, catalog, fromAssessment, planFor, useCatalog } from './lib/risk.js'
+import { bearingDeg, compass, destination, fmtMag, formatDistance, haversineKm } from './lib/format.js'
 
 const KEY = 'awasgempa-pantau-v1'
 const POLL_MS = 60_000
@@ -22,7 +22,7 @@ export const me = reactive({ loc: null, mode: null }) // loc: {lat, lon, label};
 export const watcher = reactive({
   enabled: false, // pemantauan otomatis tiap 60 detik
   live: false, // ikuti GPS terus-menerus
-  minLevel: 2, // level terendah yang memunculkan peringatan (1 Perhatian, 2 Waspada, 3 Bahaya)
+  minLevel: 2, // level terendah yang memunculkan peringatan (1 Waspada, 2 Siaga, 3 Awas)
   radiusKm: 300,
   places: [], // tempat tersimpan: [{ id, name, lat, lon }]
   notif: notifState(),
@@ -206,12 +206,13 @@ function raise({ quake, a, place, simulated = false, modal = true }) {
   const entry = {
     id, at: Date.now(), level: a.level, mag: quake.magnitude, km: a.km, depth: quake.depth_km, dir: a.dir, eta: a.eta, tsunami: a.tsunami,
     region: quake.region, place: place.name, quakeAt: quake.datetime, lat, lon, simulated,
+    ...(a.sig ? { sig: a.sig, mmi: a.mmi } : {}),
   }
   watcher.log.unshift(entry)
   if (watcher.log.length > 20) watcher.log.length = 20
   save()
   if (modal) {
-    watcher.alert = { ...entry, quake }
+    watcher.alert = { ...entry, quake, plan: planFor(a.level), tsunamiAdvice: a.tsunamiAdvice ?? '' }
     try { navigator.vibrate?.(entry.level >= 3 ? [400, 150, 400, 150, 800] : [250, 100, 250]) } catch { /* tidak didukung */ }
   }
   // Notifikasi sistem hanya saat tab tersembunyi (atau simulasi), supaya tidak dobel dengan modal.
@@ -235,15 +236,18 @@ export async function checkNow() {
   try {
     const to = new Date(Math.floor(Date.now() / 1000) * 1000)
     const from = new Date(to.getTime() - WINDOW_MS)
-    const out = await Promise.all(ts.map((t) => api.nearby({
-      lat: num(t.lat, 4), lon: num(t.lon, 4), radius_km: num(watcher.radiusKm, 0), from: iso(from), to: iso(to), min_magnitude: 3.5, limit: 50,
-    }).then((r) => ({ t, rows: r.data }))))
+    // Magnitudo minimum mengikuti kebijakan backend (rentang validitas model); gempa di bawahnya tidak dinilai.
+    const out = await Promise.all(ts.map((t) => api.risk({
+      lat: num(t.lat, 4), lon: num(t.lon, 4), radius_km: num(watcher.radiusKm, 0), from: iso(from), to: iso(to), limit: 50,
+    }).then((r) => ({ t, data: r.data }))))
     const fresh = []
-    for (const { t, rows } of out) {
-      for (const q of rows) {
+    for (const { t, data } of out) {
+      useCatalog(data)
+      for (const { event: q, assessment: as } of data.assessments) {
+        if (!as.evaluated) continue
         const key = `${t.id}:${q.event_id}`
         if (seen.has(key) || new Date(q.datetime).getTime() < startedAt - 30 * 60000) continue
-        const a = assess(q, t)
+        const a = fromAssessment(as, q, t, data.tsunami)
         if (a.level >= watcher.minLevel) fresh.push({ quake: q, a, place: t })
       }
     }
@@ -275,19 +279,24 @@ export function setMinLevel(v) { watcher.minLevel = v; save() }
 export function setRadius(v) { watcher.radiusKm = v; save() }
 
 // ---------- Simulasi (untuk demo dan uji coba) ----------
-// Parameter dipilih supaya jatuh tepat ke level yang diminta di MATRIX.
+// Parameter dipilih supaya, menurut model backend (PGA di lokasi), jatuh ke level yang diminta:
+// M5,0 pada 70 km ~ 18 gal (SIG II, Waspada); M5,6 pada 20 km ~ 136 gal (SIG III, Siaga); M6,8 pada 20 km ~ 509 gal (SIG IV, Awas).
+// Teks panduan diambil dari katalog backend, jadi simulasi memanggil /risk sekali bila katalog belum ada.
 const SIM = { 1: { mag: 5.0, km: 70 }, 2: { mag: 5.6, km: 20 }, 3: { mag: 6.8, km: 20 } }
-export function simulate(level) {
+export async function simulate(level) {
   const base = me.loc ?? (watcher.places[0] ? { ...watcher.places[0] } : { lat: -6.2088, lon: 106.8456, label: 'Jakarta' })
   const place = { id: 'sim', name: base.label ?? base.name ?? 'Lokasi uji', lat: base.lat, lon: base.lon }
-  const s = SIM[level] ?? SIM[2]
+  if (!catalog.levels.length) {
+    try { useCatalog((await api.risk({ lat: num(place.lat, 4), lon: num(place.lon, 4), radius_km: 25, limit: 1 })).data) } catch (e) { watcher.error = e.message || 'Panduan belum bisa dimuat dari server.'; return }
+  }
+  const lv = SIM[level] ? level : 2
+  const s = SIM[lv]
   const p = destination(place.lat, place.lon, s.km, 225)
   const quake = {
     event_id: `SIMULASI-${Date.now()}`, datetime: new Date().toISOString(), magnitude: s.mag, depth_km: 10,
     region: 'Simulasi: pusat gempa di barat daya lokasimu', source_note: 'Simulasi, bukan gempa nyata',
     location: { type: 'Point', coordinates: [Number(p.lon.toFixed(4)), Number(p.lat.toFixed(4))] }, distance_m: s.km * 1000,
   }
-  const a = assess(quake, place)
-  a.level = levelFor(s.mag, s.km, 10)
+  const a = { level: lv, km: s.km, dir: compass(bearingDeg(place.lat, place.lon, p.lat, p.lon)), eta: Math.hypot(s.km, 10) / 3.5, tsunami: false, tsunamiAdvice: '' }
   raise({ quake, a, place, simulated: true })
 }

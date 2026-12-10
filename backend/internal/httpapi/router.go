@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"awasgempa/backend/internal/evacuation"
 	"awasgempa/backend/internal/quake"
 	"awasgempa/backend/internal/regions"
 )
@@ -28,7 +29,10 @@ type Options struct {
 	Store   quake.Store
 	Ready   func(context.Context) error
 	Regions *regions.Registry
-	Origins []string
+	// Evacuation is the rule engine behind /api/v1/risk. When nil the
+	// embedded default rules are used.
+	Evacuation *evacuation.Engine
+	Origins    []string
 	Logger  *slog.Logger
 	Now     func() time.Time
 }
@@ -72,6 +76,7 @@ type API struct {
 	store   quake.Store
 	ready   func(context.Context) error
 	reg     *regions.Registry
+	eng     *evacuation.Engine
 	origins map[string]struct{}
 	log     *slog.Logger
 	now     func() time.Time
@@ -91,10 +96,16 @@ func New(o Options) http.Handler {
 		store: o.Store,
 		ready: o.Ready,
 		reg:   o.Regions,
+		eng:   o.Evacuation,
 		log:   o.Logger,
 		now:   o.Now,
 		lim:   newLimiter(),
 		sem:   make(chan struct{}, maxConcurrent),
+	}
+	if a.eng == nil {
+		// The embedded rules are validated by tests; a nil engine only makes
+		// /api/v1/risk answer 503 instead of crashing startup.
+		a.eng, _ = evacuation.Default()
 	}
 	if a.log == nil {
 		a.log = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -118,6 +129,7 @@ func New(o Options) http.Handler {
 		"/api/v1/regions":            {"/api/v1/regions", get, classCheap, routeTimeout, a.regionList},
 		"/api/v1/earthquakes":        {"/api/v1/earthquakes", get, classQuery, routeTimeout, a.list},
 		"/api/v1/earthquakes/nearby": {"/api/v1/earthquakes/nearby", get, classQuery, routeTimeout, a.nearby},
+		"/api/v1/risk":               {"/api/v1/risk", get, classQuery, routeTimeout, a.risk},
 		"/api/v1/analytics/summary":  {"/api/v1/analytics/summary", get, classQuery, routeTimeout, a.summary},
 		"/api/v1/analytics/trends":   {"/api/v1/analytics/trends", get, classQuery, routeTimeout, a.trends},
 	}
@@ -262,6 +274,7 @@ func (a *API) capabilities(c *call) {
 	a.ok(c, map[string]any{
 		"region_filter":          a.regionsAvailable(),
 		"location_notifications": false,
+		"risk_assessment":        a.eng != nil,
 		"analytics_timezone":     "Asia/Jakarta",
 	}, emptyMeta{})
 }

@@ -12,7 +12,7 @@
 
 Indonesia terletak di jalur *Ring of Fire* dengan aktivitas seismik sangat tinggi. Sebagian besar aplikasi pasif hanya memberikan informasi satu arah. **Awas!Gempa** mengisi celah tersebut dengan fitur mitigasi aktif:
 
-1. **Real-Time Spatial Proximity & Risk Matching**: Menghitung jarak presisi antara lokasi GPS pengguna dengan episentrum gempa secara instan menggunakan kueri geospasial `$nearSphere` di MongoDB.
+1. **Real-Time Spatial Proximity & Risk Matching**: Menghitung jarak presisi antara lokasi GPS pengguna dengan episentrum gempa secara instan menggunakan kueri geospasial MongoDB (`$geoNear`, jarak dalam meter).
 2. **Dynamic Evacuation Rule Engine & Push Notification**: Mengolah matriks Jarak + Magnitudo di GoBackend untuk memberikan instruksi evakuasi spesifik dan notifikasi darurat via Firebase Cloud Messaging (`fcm_token`).
 3. **Interactive Earthquake Mapping**: Visualisasi sebaran titik gempa bumi interaktif berbasis Vue 3 dan Leaflet.js dengan penanda (*marker/cluster*) dinamis sesuai magnitudo dan kedalaman.
 4. **Deep-Dive Analytics & Custom Historical Filter**: Dashboard analitik statistik tren frekuensi gempa, rata-rata magnitudo, dan filter wilayah/pulau berbasis rentang tanggal.
@@ -51,7 +51,7 @@ Sistem dibangun menggunakan arsitektur *microservices* terisolasi berbasis **Doc
 ┌──────────────────┐  REST API   ┌────────────────────────────────────┐
 │  Vue 3 + Leaflet ├────────────►│  GoLang Backend API Service        │
 │  (User Dashboard)│             └──────────────────┬─────────────────┘
-└──────────────────┘                                │ Geo Query ($nearSphere)
+└──────────────────┘                                │ Geo Query ($geoNear)
                                                     ▼
                                          ┌────────────────────┐
                                          │ MongoDB Database   │
@@ -61,6 +61,28 @@ Sistem dibangun menggunakan arsitektur *microservices* terisolasi berbasis **Doc
 Import data historis menggunakan kontainer Airflow/ETL yang sama: skrip mengunduh arsip TSV terkompresi dari `https://gempa.kekavigi.xyz/katalog_gempa_v2.tsv.gz`, mengekstraknya ke direktori sementara, lalu men-stage TSV ke SeaweedFS dan meng-upsert data ke MongoDB. Arsip dan hasil ekstraksi sementara dihapus setelah proses selesai; berkas dataset tidak perlu disimpan atau di-mount secara lokal.
 
 ---
+
+## Evacuation Rule Engine (Backend Go)
+
+Mesin aturan evakuasi ada di `backend/internal/evacuation` dan dipakai oleh `GET /api/v1/risk?lat=&lon=` (opsional `radius_km`, `from`, `to`, `min_magnitude`, `limit`, `coastal=true|false`). Dokumentasi lengkap parameter dan respons ada di `backend/openapi.yaml`.
+
+**Alur perhitungan** (setiap tahap bersumber dan dapat diaudit di `rules.json`):
+
+1. **PGA di lokasi**: Fukushima & Tanaka (1990), dengan koreksi jarak rupture dari panjang rupture Wells & Coppersmith (1994).
+2. **Kelas intensitas**: PGA diklasifikasikan ke skala **SIG-BMKG I-V** memakai batas PGA pada tabel SIG-BMKG. Padanan MMI (Worden dkk. 2012) ditampilkan sebagai informasi.
+3. **Tingkat peringatan**: kelas SIG dipetakan ke tingkat **Aman, Waspada, Siaga, Awas**. Nama tingkat meminjam tangga peringatan BMKG/BNPB, tetapi pemetaannya adalah **kebijakan aplikasi** (bukan klasifikasi resmi BMKG) dan dapat diubah lewat `min_sig`.
+4. **Instruksi**: teks tindakan dipilih menurut tingkat dan fase (`during` bila gempa baru saja terjadi, `after` sesudahnya).
+
+**Batasan yang sengaja dijaga**
+
+- Gempa di bawah rentang validitas model (M < 5,0) dikembalikan dengan `evaluated: false`, tidak diekstrapolasi.
+- Untuk gempa menengah/dalam atau di luar rentang model, hasil diberi catatan (`notes`) bahwa perkiraan kurang andal.
+- Tsunami hanya **penapisan awal** (M >= 7,0, kedalaman <= 100 km, pusat gempa di laut). Status resmi Waspada (< 0,5 m), Siaga (0,5-3 m), dan Awas (> 3 m) ditetapkan BMKG lewat pemodelan dan **tidak pernah dihitung** oleh mesin ini.
+- Hasil bersifat indikatif: kondisi tanah dan bangunan setempat tidak diperhitungkan. Selalu ikuti informasi BMKG dan arahan BPBD.
+
+**Mengubah aturan tanpa mengubah kode**: salin `backend/internal/evacuation/rules.json`, ubah nilainya, mount ke kontainer backend, lalu setel `EVACUATION_RULES_FILE`. Berkas divalidasi saat start; nilai yang tidak masuk akal atau field yang salah ketik membuat backend menolak berjalan. Tanpa variabel itu dipakai aturan bawaan yang tertanam di binary.
+
+**Sumber**: Fukushima & Tanaka (1990) BSSA 80(4); Wells & Coppersmith (1994) BSSA 84(4); Worden dkk. (2012) BSSA 102(1); Muzli (2016) Jurnal Meteorologi dan Geofisika 17(2) untuk SIG-BMKG; klasifikasi kedalaman dan status tsunami dari BMKG/BNPB.
 
 ## Desain Basis Data (MongoDB NoSQL)
 

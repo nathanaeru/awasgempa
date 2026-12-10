@@ -82,6 +82,8 @@ paths:
                         type: boolean
                       location_notifications:
                         type: boolean
+                      risk_assessment:
+                        type: boolean
                       analytics_timezone:
                         type: string
                   meta:
@@ -320,6 +322,295 @@ paths:
         '504':
           $ref: '#/components/responses/HTTP504'
       summary: Find nearby earthquakes
+  /api/v1/risk:
+    get:
+      operationId: assessRisk
+      description: |
+        Runs nearby earthquakes through the evacuation rule engine for a location. Shaking at the site is estimated
+        with Fukushima & Tanaka (1990) PGA, classified on the SIG-BMKG scale and mapped to an application alert level
+        (aman, waspada, siaga, awas). Alert levels are an application policy, not an official BMKG classification.
+        Tsunami output is only a screening against InaTEWS criteria (M>=7.0, depth<=100 km, offshore epicentre);
+        official Waspada/Siaga/Awas tsunami statuses come from BMKG and are never computed here. Events below the
+        model's validity range (M<5.0 by default) are returned with evaluated=false. Estimates are indicative and
+        ignore local soil and building conditions. Defaults (radius, look-back, minimum magnitude) come from the rule set.
+      parameters:
+      - $ref: '#/components/parameters/From'
+      - $ref: '#/components/parameters/To'
+      - $ref: '#/components/parameters/MinMag'
+      - $ref: '#/components/parameters/MaxMag'
+      - name: lat
+        in: query
+        description: Latitude
+        required: true
+        schema:
+          type: number
+          minimum: -90
+          maximum: 90
+      - name: lon
+        in: query
+        description: Longitude
+        required: true
+        schema:
+          type: number
+          minimum: -180
+          maximum: 180
+      - name: radius_km
+        in: query
+        description: Surface radius in km. Defaults to the rule set policy (300).
+        required: false
+        schema:
+          type: number
+          minimum: 0
+          exclusiveMinimum: true
+          maximum: 500
+      - name: limit
+        in: query
+        description: Nearest epicentres considered (ranking happens after the limit is applied).
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 100
+      - name: coastal
+        in: query
+        description: Whether the person is on the coast. Only changes the wording of tsunami guidance.
+        required: false
+        schema:
+          type: boolean
+      responses:
+        '200':
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - data
+                - meta
+                properties:
+                  data:
+                    type: object
+                    required:
+                    - rules_version
+                    - level
+                    - headline
+                    - phase
+                    - instructions
+                    - trigger_event_id
+                    - tsunami
+                    - counts
+                    - model
+                    - disclaimer
+                    - site
+                    - assessments
+                    properties:
+                      rules_version:
+                        type: string
+                      level:
+                        $ref: '#/components/schemas/RiskLevel'
+                      headline:
+                        type: string
+                      phase:
+                        type: string
+                        description: during = the triggering event is recent enough that shaking may continue; after = post-earthquake guidance; none = no evaluated event.
+                        enum:
+                        - during
+                        - after
+                        - none
+                      instructions:
+                        type: array
+                        items:
+                          type: string
+                      trigger_event_id:
+                        type: string
+                        nullable: true
+                      tsunami:
+                        type: object
+                        nullable: true
+                        description: Present only when an event passes the tsunami screening.
+                        properties:
+                          event_id:
+                            type: string
+                          advice:
+                            type: string
+                          basis:
+                            type: string
+                          official_levels:
+                            type: array
+                            description: Reference text for BMKG tsunami statuses. Informational only.
+                            items:
+                              type: object
+                              properties:
+                                label:
+                                  type: string
+                                wave_height:
+                                  type: string
+                                public_action:
+                                  type: string
+                      counts:
+                        type: object
+                        properties:
+                          events:
+                            type: integer
+                          evaluated:
+                            type: integer
+                          not_evaluated:
+                            type: integer
+                      model:
+                        type: object
+                        properties:
+                          ground_motion:
+                            type: string
+                          intensity:
+                            type: string
+                          scale:
+                            type: string
+                      disclaimer:
+                        type: string
+                      site:
+                        type: object
+                        properties:
+                          lat:
+                            type: number
+                          lon:
+                            type: number
+                          coastal:
+                            type: boolean
+                            nullable: true
+                      assessments:
+                        type: array
+                        description: Most serious first.
+                        items:
+                          type: object
+                          required:
+                          - event
+                          - assessment
+                          properties:
+                            event:
+                              allOf:
+                              - $ref: '#/components/schemas/Earthquake'
+                              - type: object
+                                required:
+                                - distance_m
+                                properties:
+                                  distance_m:
+                                    type: integer
+                                    format: int64
+                                    minimum: 0
+                            assessment:
+                              type: object
+                              required:
+                              - event_id
+                              - evaluated
+                              - epicentral_km
+                              - hypocentral_km
+                              - rupture_distance_km
+                              - pga_gal
+                              - mmi
+                              - sig
+                              - level
+                              - depth_class
+                              - phase
+                              - tsunami
+                              - notes
+                              properties:
+                                event_id:
+                                  type: string
+                                evaluated:
+                                  type: boolean
+                                reason:
+                                  type: string
+                                  description: Why the event was not evaluated.
+                                epicentral_km:
+                                  type: number
+                                hypocentral_km:
+                                  type: number
+                                rupture_distance_km:
+                                  type: number
+                                  nullable: true
+                                pga_gal:
+                                  type: number
+                                  nullable: true
+                                mmi:
+                                  type: number
+                                  nullable: true
+                                sig:
+                                  type: object
+                                  nullable: true
+                                  properties:
+                                    scale:
+                                      type: integer
+                                      minimum: 1
+                                      maximum: 5
+                                    name:
+                                      type: string
+                                    color:
+                                      type: string
+                                    mmi:
+                                      type: string
+                                    impact:
+                                      type: string
+                                level:
+                                  allOf:
+                                  - $ref: '#/components/schemas/RiskLevel'
+                                  nullable: true
+                                depth_class:
+                                  type: string
+                                  enum:
+                                  - dangkal
+                                  - menengah
+                                  - dalam
+                                phase:
+                                  type: string
+                                  enum:
+                                  - during
+                                  - after
+                                  - none
+                                tsunami:
+                                  type: object
+                                  properties:
+                                    potential:
+                                      type: boolean
+                                    offshore_known:
+                                      type: boolean
+                                notes:
+                                  type: array
+                                  items:
+                                    type: string
+                  meta:
+                    type: object
+                    properties:
+                      from:
+                        type: string
+                        format: date-time
+                      to:
+                        type: string
+                        format: date-time
+                      radius_km:
+                        type: number
+                      min_magnitude:
+                        type: number
+                      limit:
+                        type: integer
+                      truncated:
+                        type: boolean
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/CorrelationID'
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+        '400':
+          $ref: '#/components/responses/HTTP400'
+        '429':
+          $ref: '#/components/responses/HTTP429'
+        '500':
+          $ref: '#/components/responses/HTTP500'
+        '503':
+          $ref: '#/components/responses/HTTP503'
+        '504':
+          $ref: '#/components/responses/HTTP504'
+      summary: Assess evacuation risk for a location
   /api/v1/analytics/summary:
     get:
       operationId: earthquakeSummary
@@ -644,6 +935,29 @@ components:
       schema:
         type: string
   schemas:
+    RiskLevel:
+      type: object
+      description: Application alert level (policy, not an official BMKG classification).
+      required:
+      - id
+      - key
+      - label
+      - color
+      - text_color
+      properties:
+        id:
+          type: integer
+          minimum: 0
+        key:
+          type: string
+        label:
+          type: string
+        color:
+          type: string
+          pattern: '^#[0-9A-Fa-f]{6}$'
+        text_color:
+          type: string
+          pattern: '^#[0-9A-Fa-f]{6}$'
     Earthquake:
       type: object
       required:

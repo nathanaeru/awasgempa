@@ -3,6 +3,7 @@
 import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
+import 'leaflet.markercluster/dist/MarkerCluster.css'
 import { app } from '../store.js'
 import { ISLAND_BBOX } from '../lib/regions.js'
 import { DEPTH_STEPS, MAG_STEPS, depthColor, depthStep, fmtMag, magColor, magRadius, relativeTime } from '../lib/format.js'
@@ -10,6 +11,7 @@ import { DEPTH_STEPS, MAG_STEPS, depthColor, depthStep, fmtMag, magColor, magRad
 const props = defineProps({
   quakes: { type: Array, default: () => [] },
   mode: { type: String, default: 'dots' }, // 'dots' | 'heat'
+  cluster: { type: Boolean, default: false }, // kelompokkan titik berdekatan (hanya mode 'dots')
   colorBy: { type: String, default: 'magnitude' }, // 'magnitude' | 'depth'
   selected: { type: Object, default: null },
   user: { type: Object, default: null }, // {lat, lon}
@@ -34,6 +36,49 @@ const TILE = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
 
 const colorOf = (q) => (props.colorBy === 'depth' ? depthColor(q.depth_km) : magColor(q.magnitude))
 const latlng = (q) => [q.location.coordinates[1], q.location.coordinates[0]]
+const CLUSTER_OFF_ZOOM = 9 // di zoom ini titik selalu tampil satuan
+
+// Teks hitam atau putih, mana yang lebih terbaca di atas warna latar hex (#RRGGBB).
+const textOn = (hex) => { const n = parseInt(hex.slice(1), 16); return 0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255) > 150 ? '#000' : '#fff' }
+
+// Kelompok: warna mengikuti gempa terkuat di dalamnya, ukuran mengikuti jumlah gempa.
+function clusterIcon(c) {
+  const qs = c.getAllChildMarkers().map((m) => m.options.quake)
+  const top = qs.reduce((a, b) => (b.magnitude > a.magnitude ? b : a))
+  const n = qs.length
+  const size = n < 10 ? 38 : n < 100 ? 46 : 56
+  return L.divIcon({
+    className: 'qc', iconSize: [size, size],
+    html: `<div style="--c:${colorOf(top)};--t:${textOn(colorOf(top))}"><b>${n}</b><small>M${fmtMag(top.magnitude)}</small></div>`,
+  })
+}
+
+// Plugin membaca global L, sedangkan build ESM Leaflet tidak mengisinya (sama seperti leaflet.heat di atas).
+let clusterLib
+const loadCluster = () => (clusterLib ??= (window.L = L, import('leaflet.markercluster')))
+
+let dotsToken = 0
+async function makeDots() {
+  const token = ++dotsToken
+  const wantCluster = props.cluster && props.mode === 'dots'
+  if (wantCluster) await loadCluster()
+  if (token !== dotsToken || !map.value) return // ada permintaan yang lebih baru, atau peta sudah dibuang
+  dots?.remove()
+  if (wantCluster) {
+    dots = L.markerClusterGroup({
+      iconCreateFunction: clusterIcon, showCoverageOnHover: false, spiderfyOnMaxZoom: true, maxClusterRadius: 46,
+      disableClusteringAtZoom: CLUSTER_OFF_ZOOM, chunkedLoading: true, animate: !reduce,
+    })
+    dots.on('clustermouseover', (e) => {
+      const qs = e.layer.getAllChildMarkers().map((m) => m.options.quake)
+      const top = qs.reduce((a, b) => (b.magnitude > a.magnitude ? b : a))
+      e.layer.unbindTooltip().bindTooltip(`<b>${qs.length} gempa</b><br>terkuat M ${fmtMag(top.magnitude)}<br><small>klik untuk memperbesar</small>`, { direction: 'top', offset: [0, -6] }).openTooltip()
+    })
+  } else {
+    dots = L.layerGroup()
+  }
+  dots.addTo(map.value)
+}
 
 function setTiles() {
   tiles?.remove()
@@ -57,6 +102,7 @@ async function drawHeat() {
 }
 
 function drawQuakes() {
+  if (!dots) return // kelompok titik masih dimuat; makeDots() menggambar ulang setelah siap
   dots.clearLayers(); rings.clearLayers()
   const stroke = app.theme === 'dark' ? '#0d0c14' : '#ffffff'
   const sorted = [...props.quakes].sort((a, b) => a.magnitude - b.magnitude) // yang kuat digambar paling atas
@@ -64,7 +110,7 @@ function drawQuakes() {
     for (const q of sorted) {
       const m = L.circleMarker(latlng(q), {
         renderer: canvasRenderer, radius: magRadius(q.magnitude), weight: 1.6, color: stroke,
-        fillColor: colorOf(q), fillOpacity: 0.82,
+        fillColor: colorOf(q), fillOpacity: 0.82, quake: q,
       })
       m.bindTooltip(`<b>M ${fmtMag(q.magnitude)}</b> · ${Math.round(q.depth_km)} km<br>${q.region || '-'}<br><small>${relativeTime(q.datetime, app.now)}</small>`, { direction: 'top', offset: [0, -4] })
       m.on('click', () => emit('select', q))
@@ -128,18 +174,18 @@ function fit() {
 }
 
 onMounted(() => {
-  const m = L.map(el.value, { center: INDONESIA.center, zoom: window.innerWidth < 700 ? 4 : INDONESIA.zoom, zoomControl: false, worldCopyJump: true, zoomSnap: 0.5 })
+  const m = L.map(el.value, { center: INDONESIA.center, zoom: window.innerWidth < 700 ? 4 : INDONESIA.zoom, zoomControl: false, worldCopyJump: true, zoomSnap: 0.5, minZoom: 3, maxZoom: 14 })
   m.attributionControl.setPrefix(false)
   L.control.zoom({ position: 'topleft', zoomInTitle: 'Perbesar', zoomOutTitle: 'Perkecil' }).addTo(m)
   map.value = m
   canvasRenderer = L.canvas({ padding: 0.5 })
-  dots = L.layerGroup().addTo(m)
   rings = L.layerGroup().addTo(m)
   m.createPane('bounds').style.zIndex = 350 // di bawah titik gempa (overlayPane 400)
   bounds = L.layerGroup().addTo(m)
   extra = L.layerGroup().addTo(m)
   fresh = L.layerGroup().addTo(m)
-  setTiles(); drawQuakes(); drawExtra(); drawHeat(); drawBounds()
+  setTiles(); drawExtra(); drawHeat(); drawBounds()
+  makeDots().then(drawQuakes)
   ro = new ResizeObserver(() => m.invalidateSize())
   ro.observe(el.value)
 })
@@ -147,6 +193,7 @@ onBeforeUnmount(() => { ro?.disconnect(); map.value?.remove() })
 
 watch(() => app.theme, () => { setTiles(); drawQuakes(); drawBounds() })
 watch(() => [props.boundaries, props.activeBbox], drawBounds)
+watch(() => [props.cluster, props.mode], () => { makeDots().then(drawQuakes) })
 watch(() => [props.quakes, props.mode, props.colorBy], () => { drawQuakes(); drawHeat() })
 watch(() => [props.selected, props.user, props.radiusKm], drawExtra)
 watch(() => props.fitKey, fit)
@@ -162,7 +209,7 @@ watch(() => app.fresh, (f) => {
 watch(() => app.focusTick, () => {
   const s = props.selected
   if (!s || !map.value) return
-  const z = Math.max(map.value.getZoom(), 7)
+  const z = Math.max(map.value.getZoom(), props.cluster ? CLUSTER_OFF_ZOOM : 7) // supaya titik terpilih tidak tersembunyi di dalam kelompok
   reduce ? map.value.setView(latlng(s), z, { animate: false }) : map.value.flyTo(latlng(s), z, { duration: 0.8 })
 })
 </script>
@@ -207,6 +254,10 @@ watch(() => app.focusTick, () => {
 .mapbox .leaflet-tooltip { background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); font-size: 12.5px; line-height: 1.4; padding: 7px 10px; }
 .mapbox .leaflet-tooltip-top::before { border-top-color: var(--line); }
 
+/* ikon kelompok (marker cluster) */
+.qc div { width: 100%; height: 100%; border-radius: 50%; background: var(--c); color: var(--t); border: 3px solid var(--surface); box-shadow: 0 0 0 2px color-mix(in srgb, var(--c) 55%, transparent), var(--shadow-sm); display: grid; place-content: center; text-align: center; line-height: 1; font-family: var(--font-display); }
+.qc b { font-size: 0.95rem; font-weight: 900; }
+.qc small { font-size: 0.56rem; font-weight: 800; opacity: 0.85; font-family: var(--font-mono); }
 .pulse-ring span { position: absolute; inset: 0; border-radius: 50%; border: 2.5px solid var(--c); animation: ring 2.2s ease-out infinite; }
 .pulse-ring span::after { content: ''; position: absolute; inset: 0; border-radius: 50%; border: 2.5px solid var(--c); animation: ring 2.2s 1.1s ease-out infinite; }
 @keyframes ring { 0% { transform: scale(0.35); opacity: 0.95; } 100% { transform: scale(1.5); opacity: 0; } }

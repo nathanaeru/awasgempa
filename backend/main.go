@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"awasgempa/backend/internal/config"
+	"awasgempa/backend/internal/evacuation"
 	"awasgempa/backend/internal/httpapi"
 	"awasgempa/backend/internal/mongostore"
 	"awasgempa/backend/internal/regions"
@@ -49,6 +50,19 @@ func run(ctx context.Context, args []string, logger *slog.Logger) string {
 			return "invalid_region_catalogue"
 		}
 	}
+	var rules *evacuation.Engine
+	if command == "serve" {
+		if cfg.EvacuationRulesFile != "" {
+			rules, err = evacuation.LoadFile(cfg.EvacuationRulesFile)
+		} else {
+			rules, err = evacuation.Default()
+		}
+		if err != nil {
+			logger.Error("invalid_evacuation_rules", "reason", err.Error())
+			return "invalid_evacuation_rules"
+		}
+		logger.Info("evacuation_rules_loaded", "version", rules.Version())
+	}
 	client, err := mongo.Connect(options.Client().ApplyURI(cfg.MongoURI).SetConnectTimeout(3 * time.Second).SetServerSelectionTimeout(1500 * time.Millisecond).SetMaxPoolSize(32))
 	if err != nil {
 		return "invalid_mongo_config"
@@ -71,7 +85,7 @@ func run(ctx context.Context, args []string, logger *slog.Logger) string {
 		return ""
 	}
 	srv := &http.Server{
-		Addr: ":" + cfg.Port, Handler: httpapi.New(httpapi.Options{Store: store, Ready: store.Ready, Regions: registry, Origins: cfg.Origins, Logger: logger, Now: time.Now}),
+		Addr: ":" + cfg.Port, Handler: httpapi.New(httpapi.Options{Store: store, Ready: store.Ready, Regions: registry, Evacuation: rules, Origins: cfg.Origins, Logger: logger, Now: time.Now}),
 		ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10,
 	}
 	done := make(chan error, 1)

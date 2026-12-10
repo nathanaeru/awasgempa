@@ -9,6 +9,7 @@ import { formatNumber } from '../lib/format.js'
 const mode = ref('dots')
 const colorBy = ref('magnitude')
 const bounds = ref(false)
+const cluster = ref(true)
 const fitMode = computed(() => (filters.area === 'all' ? 'default' : 'data'))
 const activeBbox = computed(() => (filters.area.startsWith('bbox:') ? filters.area.slice(5) : ''))
 
@@ -41,6 +42,7 @@ function exportCsv() {
           <button type="button" :aria-pressed="colorBy === 'depth'" :disabled="mode === 'heat'" @click="colorBy = 'depth'">Kedalaman</button>
         </div>
         <button class="btn btn--sm" type="button" :aria-pressed="bounds" :class="{ 'btn--on': bounds }" @click="bounds = !bounds">Batas pulau {{ bounds ? 'ON' : 'OFF' }}</button>
+        <button class="btn btn--sm" type="button" :aria-pressed="cluster" :class="{ 'btn--on': cluster }" :disabled="mode === 'heat'" title="Kelompokkan titik yang berdekatan; warna ikut gempa terkuat di dalamnya" @click="cluster = !cluster">Kelompokkan {{ cluster ? 'ON' : 'OFF' }}</button>
       </div>
       <p class="mv__count mono tnum" role="status">
         <template v-if="list.loading">memuat gempa…</template>
@@ -61,7 +63,7 @@ function exportCsv() {
 
     <div class="mv__stage panel">
       <div class="mv__map">
-        <QuakeMap :quakes="items" :mode="mode" :color-by="colorBy" :selected="app.selected" :fit-key="list.version" :fit-mode="fitMode" :boundaries="bounds" :active-bbox="activeBbox" live-fresh @select="selectQuake" @area="pickArea" />
+        <QuakeMap :quakes="items" :mode="mode" :cluster="cluster" :color-by="colorBy" :selected="app.selected" :fit-key="list.version" :fit-mode="fitMode" :boundaries="bounds" :active-bbox="activeBbox" live-fresh @select="selectQuake" @area="pickArea" />
         <div v-if="list.loading" class="loadbar" aria-hidden="true"></div>
         <div v-if="!list.loading && !list.error && !items.length" class="mv__empty panel">
           <strong class="disp">Tidak ada gempa</strong>

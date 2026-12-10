@@ -15,3 +15,7 @@
 # vendor/
 
 # End of https://mrkandreev.name/snippets/gitignore-generator/#Go
+
+# cache of python
+__pycache__/
+*.py[cod]

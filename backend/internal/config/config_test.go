@@ -3,9 +3,9 @@ package config
 import "testing"
 
 func TestLoad(t *testing.T) {
-	vals := map[string]string{"MONGO_URI": "mongodb://localhost:27017", "CORS_ORIGINS": "http://localhost:5173, https://example.net,http://localhost:5173"}
+	vals := map[string]string{"MONGO_URI": "mongodb://localhost:27017", "CORS_ORIGINS": "http://localhost:5173, https://example.net,http://localhost:5173", "EVACUATION_RULES_FILE": "/config/evacuation_rules.json"}
 	cfg, err := Load(func(k string) string { return vals[k] })
-	if err != nil || cfg.Port != "8000" || cfg.MongoDB != "earthquake_db" || len(cfg.Origins) != 2 {
+	if err != nil || cfg.Port != "8000" || cfg.MongoDB != "earthquake_db" || len(cfg.Origins) != 2 || cfg.EvacuationRulesFile != "/config/evacuation_rules.json" {
 		t.Fatalf("unexpected config: %#v, %v", cfg, err)
 	}
 	for _, tt := range []struct{ name, key, value string }{

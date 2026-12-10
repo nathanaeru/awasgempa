@@ -1,0 +1,119 @@
+{
+  "version": "2026-12-08.1",
+  "ground_motion": {
+    "model": "fukushima_tanaka_1990",
+    "basis": "Fukushima & Tanaka (1990), BSSA 80(4):757-783. log10 A[cm/s2] = c1*M - log10(R + c2*10^(c3*M)) - c4*R + c5. Dikembangkan dari gempa dangkal California dan Jepang (dokumentasi OpenQuake).",
+    "c1": 0.41,
+    "c2": 0.032,
+    "c3": 0.41,
+    "c4": 0.0034,
+    "c5": 1.30,
+    "validity": {
+      "basis": "Rentang data pembentuk model menurut ringkasan IISEE: data Jepang 5,0<M<8,25 pada 0,8-300 km. Di luar rentang ini hasilnya ekstrapolasi.",
+      "min_magnitude": 5.0,
+      "max_magnitude": 8.25,
+      "max_distance_km": 300
+    },
+    "finite_source": {
+      "enabled": true,
+      "basis": "Wells & Coppersmith (1994), BSSA 84(4):974-1002, panjang rupture bawah permukaan semua tipe sesar: log10 L[km] = a + b*M. Persamaan gerak tanah memakai jarak terdekat ke bidang rupture, sehingga jarak titik sumber dikoreksi: R = max(R_hiposenter - L/2, 0). Asumsi konservatif: rupture dapat mengarah ke lokasi.",
+      "a": -2.44,
+      "b": 0.59
+    }
+  },
+  "intensity": {
+    "model": "worden_2012_pga",
+    "basis": "Worden, Gerstenberger, Rhoades & Wald (2012), BSSA 102(1):204-221. MMI dari PGA [cm/s2] berbentuk bilinear ditambah segmen MMI<2. Koefisien mengikuti implementasi USGS ShakeMap (shakelib.gmice.wgrw12). Hanya untuk informasi: klasifikasi SIG memakai PGA langsung.",
+    "low": { "c1": 1.71, "c2": 2.08, "t1": 0.14 },
+    "mid": { "c1": 1.78, "c2": 1.55, "t1": 1.57 },
+    "high": { "c3": -1.60, "c4": 3.70 },
+    "min_mmi": 1.0,
+    "max_mmi": 10.0
+  },
+  "sig_scale": {
+    "basis": "Skala Intensitas Gempabumi BMKG (SIG-BMKG), Muzli (2016), Jurnal Meteorologi dan Geofisika 17(2). Batas PGA (gal) dan padanan MMI mengikuti tabel SIG-BMKG.",
+    "classes": [
+      { "sig": 1, "name": "Tidak dirasakan", "color": "putih", "mmi": "I-II", "pga_gal_min": 0, "impact": "Tidak dirasakan atau hanya dirasakan oleh beberapa orang tetapi terekam oleh alat." },
+      { "sig": 2, "name": "Dirasakan", "color": "hijau", "mmi": "III-V", "pga_gal_min": 2.9, "impact": "Dirasakan oleh orang banyak tetapi tidak menimbulkan kerusakan. Benda ringan yang digantung bergoyang dan jendela kaca bergetar." },
+      { "sig": 3, "name": "Kerusakan ringan", "color": "kuning", "mmi": "VI", "pga_gal_min": 89, "impact": "Bagian non struktur bangunan mengalami kerusakan ringan, seperti retak rambut pada dinding, atap bergeser ke bawah dan sebagian berjatuhan." },
+      { "sig": 4, "name": "Kerusakan sedang", "color": "jingga", "mmi": "VII-VIII", "pga_gal_min": 168, "impact": "Banyak retakan pada dinding bangunan sederhana, sebagian roboh, kaca pecah. Sebagian plester dinding lepas. Hampir sebagian besar atap bergeser ke bawah atau jatuh. Struktur bangunan mengalami kerusakan ringan sampai sedang." },
+      { "sig": 5, "name": "Kerusakan berat", "color": "merah", "mmi": "IX-XII", "pga_gal_min": 564, "impact": "Sebagian besar dinding bangunan permanen roboh. Struktur bangunan mengalami kerusakan berat. Rel kereta api melengkung." }
+    ]
+  },
+  "depth_classes": {
+    "basis": "Klasifikasi kedalaman hiposenter BMKG: dangkal (h < 60 km), menengah (60 <= h <= 300 km), dalam (h > 300 km).",
+    "shallow_below_km": 60,
+    "deep_above_km": 300
+  },
+  "levels": {
+    "basis": "KEBIJAKAN APLIKASI, bukan klasifikasi resmi BMKG. Nama tingkat (Waspada, Siaga, Awas) meminjam tangga peringatan dini BMKG/BNPB. Pemetaannya dari kelas SIG-BMKG ke tingkat dapat disesuaikan lewat min_sig. Isi tindakan mengacu pada panduan umum BNPB/BMKG: merunduk, berlindung, bertahan; menjauhi kaca dan benda jatuh; tidak memakai lift; keluar ke ruang terbuka setelah guncangan berhenti.",
+    "list": [
+      {
+        "id": 0, "key": "aman", "label": "Aman", "color": "#19C37D", "text_color": "#000000", "min_sig": 1,
+        "headline": "Tidak ada gempa yang perlu ditindaklanjuti di lokasi ini",
+        "during": [],
+        "after": ["Tidak perlu tindakan khusus. Tetap kenali jalur evakuasi dan siapkan tas siaga bencana."]
+      },
+      {
+        "id": 1, "key": "waspada", "label": "Waspada", "color": "#F2D100", "text_color": "#000000", "min_sig": 2,
+        "headline": "Guncangan dapat dirasakan, tanpa kerusakan",
+        "during": [
+          "Tetap tenang. Jauhi kaca, rak tinggi, dan benda yang mudah jatuh.",
+          "Jika guncangan terasa kuat, merunduk, lindungi kepala, dan berlindung di bawah meja yang kokoh."
+        ],
+        "after": [
+          "Periksa kondisi sekitar dan pantau informasi resmi BMKG.",
+          "Waspadai gempa susulan."
+        ]
+      },
+      {
+        "id": 2, "key": "siaga", "label": "Siaga", "color": "#FF7A00", "text_color": "#000000", "min_sig": 3,
+        "headline": "Guncangan kuat, kerusakan ringan pada bagian non struktur bangunan dimungkinkan",
+        "during": [
+          "Merunduk, lindungi kepala dan leher, berlindung di bawah meja yang kokoh, dan bertahan sampai guncangan berhenti.",
+          "Jauhi jendela, kaca, dan benda yang bisa jatuh. Jangan gunakan lift."
+        ],
+        "after": [
+          "Periksa diri dan sekitar. Waspadai plester, atap, dan dinding yang retak atau mudah jatuh.",
+          "Matikan listrik dan gas jika aman. Waspadai gempa susulan.",
+          "Ikuti arahan BPBD dan informasi resmi BMKG."
+        ]
+      },
+      {
+        "id": 3, "key": "awas", "label": "Awas", "color": "#E0103A", "text_color": "#FFFFFF", "min_sig": 4,
+        "headline": "Guncangan sangat kuat, berpotensi merusak bangunan",
+        "during": [
+          "Merunduk, berlindung, dan bertahan. Lindungi kepala dan leher. Jangan gunakan lift.",
+          "Di luar ruangan: menjauh dari bangunan, tiang listrik, kaca, dan pohon."
+        ],
+        "after": [
+          "Setelah guncangan berhenti, segera keluar ke ruang terbuka lewat jalur evakuasi dengan tenang.",
+          "Jangan masuk kembali ke bangunan yang rusak sebelum dinyatakan aman oleh pihak berwenang.",
+          "Matikan listrik dan gas jika aman. Waspadai gempa susulan.",
+          "Ikuti arahan BPBD dan informasi resmi BMKG."
+        ]
+      }
+    ]
+  },
+  "tsunami_screening": {
+    "basis": "Penapisan awal berdasarkan kriteria InaTEWS: M >= 7,0, kedalaman <= 100 km, dan pusat gempa di laut. Ini bukan peringatan dini. Status resmi Waspada/Siaga/Awas ditetapkan BMKG lewat pemodelan, tidak pernah dihitung oleh mesin ini. Anjuran evakuasi mandiri bila guncangan kuat atau lemah tetapi lama mengacu pada panduan BNPB/BMKG.",
+    "min_magnitude": 7.0,
+    "max_depth_km": 100,
+    "official_levels": [
+      { "label": "Waspada", "wave_height": "kurang dari 0,5 m", "public_action": "Menjauhi pantai dan tepian sungai." },
+      { "label": "Siaga", "wave_height": "0,5 - 3 m", "public_action": "Evakuasi." },
+      { "label": "Awas", "wave_height": "lebih dari 3 m", "public_action": "Evakuasi menyeluruh." }
+    ],
+    "advice_coastal": "Gempa ini memenuhi kriteria penapisan potensi tsunami. Jika Anda di pesisir dan merasakan guncangan kuat, atau guncangan lemah tetapi lama, segera evakuasi mandiri ke tempat tinggi atau jauh dari pantai tanpa menunggu peringatan resmi. Pantau peringatan dini BMKG dan ikuti arahan BPBD.",
+    "advice_general": "Gempa ini memenuhi kriteria penapisan potensi tsunami. Jika Anda berada atau menuju kawasan pesisir, jauhi pantai dan tepian sungai, lalu pantau peringatan dini resmi BMKG.",
+    "unknown_offshore_note": "Kriteria ini mensyaratkan pusat gempa di laut, dan lokasi laut atau darat belum dapat dipastikan dari data ini."
+  },
+  "policy": {
+    "basis": "KEBIJAKAN APLIKASI, bukan standar resmi. Dapat disesuaikan.",
+    "shaking_window_seconds": 120,
+    "default_lookback_hours": 24,
+    "default_radius_km": 300,
+    "default_min_magnitude": 5.0
+  },
+  "disclaimer": "Perkiraan indikatif dari magnitudo, kedalaman, dan jarak memakai persamaan empiris tanpa memperhitungkan kondisi tanah dan bangunan setempat. Bukan peringatan resmi. Selalu ikuti informasi BMKG dan arahan BPBD setempat."
+}

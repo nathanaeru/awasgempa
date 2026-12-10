@@ -33,6 +33,9 @@ services:
       PORT: 8000
       MONGO_URI: mongodb://${MONGODB_USER}:${MONGODB_PASSWORD}@mongodb:27017
       MONGO_DB: earthquake_db
+      # Opsional: ganti aturan evakuasi bawaan. Salin backend/internal/evacuation/rules.json,
+      # ubah, mount ke kontainer (volumes), lalu aktifkan baris di bawah.
+      # EVACUATION_RULES_FILE: /config/evacuation_rules.json
     depends_on:
       - mongodb
 
