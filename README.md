@@ -21,44 +21,46 @@ Indonesia terletak di jalur *Ring of Fire* dengan aktivitas seismik sangat tingg
 
 ## Arsitektur System & Tech Stack
 
-Sistem dibangun menggunakan arsitektur *microservices* terisolasi berbasis **Docker Compose** yang terdiri dari 5 kontainer utama:
+Sistem dibangun menggunakan arsitektur *microservices* berbasis **Docker Compose** dengan 6 services: MongoDB, SeaweedFS, backend Go, frontend Vue, Airflow, dan PostgreSQL untuk metadata Airflow.
 
 * **Database NoSQL Utama**: `MongoDB` — Penyimpanan dokumen GeoJSON native dengan indeks `2dsphere`.
 * **Object Storage & Staging**: `SeaweedFS` — Pengarsipan *raw JSON/TSV* (S3-compatible, ultra-lightweight).
-* **ETL & Data Pipeline**: `Python 3.10` (`Pandas`, `PyMongo`, `Boto3`, `Requests`).
-* **Orkestrator Workflows**: `Apache Airflow 2.9` — Menjalankan ETL API BMKG terjadwal dan import historis manual, dengan logging dan *retry mechanism*.
+* **ETL & Data Pipeline**: `Python 3.10` (`Pandas`, `PyMongo`, `Boto3`, `Requests`); skrip ETL dijalankan sebagai task di dalam kontainer Airflow, bukan sebagai service/kontainer terpisah.
+* **Orkestrator Workflows**: `Apache Airflow 2.9` — Menjadwalkan ETL API BMKG setiap 5 menit dengan retry. Import historis dijalankan manual di kontainer Airflow, di luar DAG terjadwal.
 * **Backend REST API**: `GoLang 1.27` — High-concurrency REST API, penanganan kueri geospasial, dan *evacuation rule engine*.
 * **Frontend Web Dashboard**: `Vue 3` + `Leaflet.js` + `Vite` — Dashboard interaktif dan penangkapan koordinat via HTML5 Geolocation.
 
 ---
 
-## Alur Data Pipeline (ETL)
+## Alur Data (Ingestion dan Serving)
 
-```text
-                                ┌───────────────────────────────────┐
-                                │   Apache Airflow (Scheduler)      │
-                                └─────────────────┬─────────────────┘
-                                                  │ Control (Trigger/Retry)
-                                                  ▼
-┌──────────────┐  Extract   ┌─────────────────────────────────────────┐  Stage Raw   ┌────────────────────────┐
-│  API BMKG    ├───────────►│ Python ETL Service                      ├─────────────►│ SeaweedFS (S3 Staging) │
-│ (Auto/Dirasa)│            │  1. Ingestion HTTP JSON                 │              └────────────────────────┘
-└──────────────┘            │  2. Format GeoJSON & Validasi           │
-                            │  3. Upsert MongoDB (by event_id)        │
-                            └────────────────────┬────────────────────┘
-                                                 │ Load Document
-                                                 ▼
-┌──────────────────┐  REST API   ┌────────────────────────────────────┐
-│  Vue 3 + Leaflet ├────────────►│  GoLang Backend API Service        │
-│  (User Dashboard)│             └──────────────────┬─────────────────┘
-└──────────────────┘                                │ Geo Query ($geoNear)
-                                                    ▼
-                                         ┌────────────────────┐
-                                         │ MongoDB Database   │
-                                         └────────────────────┘
+```mermaid
+flowchart LR
+    bmkg["API BMKG<br/>gempaterkini + gempadirasakan"]
+
+    subgraph airflow["Kontainer Airflow (standalone)"]
+        scheduler["Scheduler / DAG<br/>tiap 5 menit; 2 retry"]
+        etl["Python ETL task<br/>ambil JSON, parse field,<br/>bentuk GeoJSON Point"]
+        scheduler -->|"jadwalkan / retry"| etl
+    end
+
+    s3[("SeaweedFS<br/>S3 staging")]
+    mongo[("MongoDB<br/>earthquakes")]
+    ui["Vue 3 + Leaflet"]
+    api["Go Backend API"]
+
+    bmkg -->|"HTTP JSON"| etl
+    etl -->|"stage raw JSON"| s3
+    etl -->|"upsert dokumen<br/>berdasarkan event_id"| mongo
+    ui <-->|"REST request / response"| api
+    api <-->|"list/detail: find<br/>nearby/risk: $geoNear<br/>analytics: aggregate"| mongo
 ```
 
-Import data historis menggunakan kontainer Airflow/ETL yang sama: skrip mengunduh arsip TSV terkompresi dari `https://gempa.kekavigi.xyz/katalog_gempa_v2.tsv.gz`, mengekstraknya ke direktori sementara, lalu men-stage TSV ke SeaweedFS dan meng-upsert data ke MongoDB. Arsip dan hasil ekstraksi sementara dihapus setelah proses selesai; berkas dataset tidak perlu disimpan atau di-mount secara lokal.
+Pada ingestion terjadwal, Airflow menjalankan task Python di kontainer Airflow yang sama (bukan service ETL terpisah). Task mengambil dua feed BMKG, men-stage respons mentah ke SeaweedFS, lalu mengubah record menjadi dokumen dengan lokasi GeoJSON dan melakukan upsert ke MongoDB berdasarkan `event_id`. DAG dikonfigurasi untuk mencoba ulang task dua kali dengan jeda satu menit jika gagal.
+
+Untuk serving, frontend mengirim request ke Go Backend dan menerima response melalui REST API. Backend membaca MongoDB: endpoint daftar/detail memakai query dokumen, endpoint nearby dan risk memakai `$geoNear`, sementara endpoint analitik memakai aggregation. `$geoNear` hanya digunakan untuk pencarian berbasis kedekatan, bukan untuk semua request.
+
+Import data historis dijalankan manual di kontainer Airflow, bukan oleh DAG terjadwal. Skrip mengunduh arsip TSV terkompresi dari `https://gempa.kekavigi.xyz/katalog_gempa_v2.tsv.gz`, mengekstraknya ke direktori sementara, men-stage TSV ke SeaweedFS, lalu memprosesnya dalam batch untuk upsert ke MongoDB. Arsip unduhan dan hasil ekstraksi sementara dihapus setelah proses selesai; berkas dataset tidak perlu disimpan atau di-mount secara lokal.
 
 ---
 
