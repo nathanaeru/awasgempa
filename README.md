@@ -4,7 +4,7 @@
 ![Course](https://img.shields.io/badge/Course-Basis%20Data%20Lanjut-blue)
 ![Stack](https://img.shields.io/badge/Stack-MongoDB%20|%20SeaweedFS%20|%20Airflow%20|%20Go%20|%20Vue%203-orange)
 
-**Awas!Gempa** adalah platform pemantauan, mitigasi risiko, dan analitik data gempa bumi terintegrasi untuk wilayah Indonesia. Sistem ini mengolah data gempa *real-time* dari API BMKG serta data historis berskala masif (2008–2026), memanfaatkan arsitektur *pipeline* NoSQL/NewSQL untuk kalkulasi jarak geospasial (*Spatial Proximity*) dan *Dynamic Evacuation Rule Engine*.
+**Awas!Gempa** adalah platform pemantauan, mitigasi risiko, dan analitik data gempa bumi terintegrasi untuk wilayah Indonesia. Sistem ini mengolah data gempa *real-time* dari API BMKG serta data historis berskala masif (2008–2026), memanfaatkan arsitektur *pipeline* NoSQL (MongoDB) untuk kalkulasi jarak geospasial (*Spatial Proximity*) dan *Dynamic Evacuation Rule Engine*.
 
 ---
 
