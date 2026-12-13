@@ -21,6 +21,7 @@ export const app = reactive({
   theme: 'light',
   now: Date.now(),
   capabilities: null,
+  pushCapability: null,
   regions: [],
   latest: null,
   latestAt: null,
@@ -254,11 +255,22 @@ export async function openEvent(id) {
 export const quakeLink = (q) => `${location.origin}/#/peta/${encodeURIComponent(q.event_id)}`
 
 // ---------- Info awal + polling gempa terbaru ----------
-export async function loadCapabilities() {
+let capabilityGeneration = 0
+export async function refreshPushCapability() {
+  const generation = ++capabilityGeneration
   try {
-    app.capabilities = (await api.capabilities()).data
-    if (app.capabilities.region_filter) app.regions = (await api.regions()).data ?? []
-  } catch { app.capabilities = null }
+    const result = await api.capabilities({ signal: AbortSignal.timeout(8000) })
+    if (generation === capabilityGeneration) app.pushCapability = result.data?.web_push === true
+  } catch { if (generation === capabilityGeneration) app.pushCapability = null }
+}
+export async function loadCapabilities() {
+  const generation = ++capabilityGeneration
+  try {
+    const caps = (await api.capabilities({ signal: AbortSignal.timeout(8000) })).data
+    app.capabilities = caps
+    if (generation === capabilityGeneration) app.pushCapability = caps?.web_push === true
+    if (caps.region_filter) app.regions = (await api.regions()).data ?? []
+  } catch { if (generation === capabilityGeneration) app.pushCapability = null }
 }
 
 export async function pollLatest() {

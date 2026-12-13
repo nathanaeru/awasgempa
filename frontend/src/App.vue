@@ -78,7 +78,7 @@ const dot = (ok) => (ok == null ? 'wait' : ok ? 'ok' : 'down')
       <ul class="foot__status mono" aria-label="Status sistem">
         <li :data-s="dot(app.status.health)"><i aria-hidden="true"></i>Backend {{ app.status.health == null ? '…' : app.status.health ? 'hidup' : 'mati' }}</li>
         <li :data-s="dot(app.status.ready)"><i aria-hidden="true"></i>Database {{ app.status.ready == null ? '…' : app.status.ready ? 'siap' : 'belum siap' }}</li>
-        <li :data-s="app.capabilities?.location_notifications ? 'ok' : 'off'"><i aria-hidden="true"></i>Push server {{ app.capabilities?.location_notifications ? 'aktif' : 'nonaktif' }}</li>
+        <li :data-s="app.pushCapability === true ? 'ok' : 'off'"><i aria-hidden="true"></i>Push server {{ app.pushCapability === null ? 'tidak diketahui' : app.pushCapability ? 'aktif' : 'nonaktif' }}</li>
       </ul>
     </div>
   </footer>
