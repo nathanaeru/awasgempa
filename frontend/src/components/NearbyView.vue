@@ -6,6 +6,7 @@ import { CITIES } from '../lib/regions.js'
 import { DAY_MS, fmtMag, formatDistance, formatWIB, magStep, relativeTime } from '../lib/format.js'
 import { LEVELS, catalog, levelOfSig, levelStyle, useCatalog } from '../lib/risk.js'
 import WatchPanel from './WatchPanel.vue'
+import PushPanel from './PushPanel.vue'
 import { app, selectQuake } from '../store.js'
 import { MAX_SAVED, addPlace, me, removePlace, setMyLoc, useMyGps, watcher } from '../alerts.js'
 
@@ -14,7 +15,11 @@ const loc = computed(() => me.loc)
 const geo = watcher.gps // { asking, error }
 const manual = reactive({ lat: '', lon: '', error: '' })
 const city = ref('')
+const citySelect = ref(null)
+const saveButton = ref(null)
 const save = reactive({ name: '', msg: '', err: '' })
+
+function preparePlace() { (loc.value ? saveButton.value : citySelect.value)?.focus() }
 
 function setLoc(lat, lon, label) { setMyLoc(lat, lon, label, 'manual'); geo.error = ''; manual.error = '' }
 function locate() { city.value = ''; useMyGps() }
@@ -116,7 +121,7 @@ const user = computed(() => (loc.value ? { lat: loc.value.lat, lon: loc.value.lo
         <p v-if="geo.error" class="err" role="alert">{{ geo.error }}</p>
 
         <label class="field">Atau pilih kota
-          <select v-model="city" @change="pickCity">
+          <select ref="citySelect" v-model="city" @change="pickCity">
             <option value="" disabled>Pilih kota…</option>
             <option v-for="c in CITIES" :key="c.name" :value="c.name">{{ c.name }}</option>
           </select>
@@ -168,12 +173,14 @@ const user = computed(() => (loc.value ? { lat: loc.value.lat, lon: loc.value.lo
         <p v-else class="muted small">Belum ada tempat tersimpan.</p>
         <div class="save">
           <label class="field">Nama tempat<input v-model="save.name" maxlength="28" :placeholder="loc ? loc.label : 'Pilih lokasi dulu'" :disabled="!loc" @keydown.enter="savePlace" /></label>
-          <button class="btn btn--sm" type="button" :disabled="!loc || watcher.places.length >= MAX_SAVED" @click="savePlace">Simpan lokasi ini</button>
+          <button ref="saveButton" class="btn btn--sm" type="button" :disabled="!loc || watcher.places.length >= MAX_SAVED" @click="savePlace">Simpan lokasi ini</button>
         </div>
         <p v-if="save.err" class="err" role="alert">{{ save.err }}</p>
         <p v-else-if="save.msg" class="muted small" role="status">{{ save.msg }}</p>
         <p v-else-if="watcher.places.length >= MAX_SAVED" class="muted small">Penuh ({{ MAX_SAVED }} tempat). Hapus salah satu untuk menambah.</p>
       </section>
+
+      <PushPanel @prepare-place="preparePlace" />
 
       <details class="panel card matrix">
         <summary>Bagaimana status dihitung?</summary>

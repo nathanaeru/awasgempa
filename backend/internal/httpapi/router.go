@@ -27,14 +27,15 @@ const (
 // Options configures New.
 type Options struct {
 	Store   quake.Store
+	Push    *PushOptions
 	Ready   func(context.Context) error
 	Regions *regions.Registry
 	// Evacuation is the rule engine behind /api/v1/risk. When nil the
 	// embedded default rules are used.
 	Evacuation *evacuation.Engine
 	Origins    []string
-	Logger  *slog.Logger
-	Now     func() time.Time
+	Logger     *slog.Logger
+	Now        func() time.Time
 }
 
 type routeClass int
@@ -43,6 +44,7 @@ const (
 	classNone  routeClass = iota // no limiter (health, ready, disabled routes)
 	classCheap                   // per-IP rate only
 	classQuery                   // per-IP rate + process concurrency cap
+	classPush                    // independent push admission
 )
 
 type route struct {
@@ -73,34 +75,45 @@ type call struct {
 
 // API is the http.Handler.
 type API struct {
-	store   quake.Store
-	ready   func(context.Context) error
-	reg     *regions.Registry
-	eng     *evacuation.Engine
-	origins map[string]struct{}
-	log     *slog.Logger
-	now     func() time.Time
-	lim     *limiter
-	sem     chan struct{}
+	store     quake.Store
+	ready     func(context.Context) error
+	reg       *regions.Registry
+	eng       *evacuation.Engine
+	origins   map[string]struct{}
+	log       *slog.Logger
+	now       func() time.Time
+	lim       *limiter
+	sem       chan struct{}
+	pushLim   [4]*limiter
+	pushSem   chan struct{}
+	revokeSem chan struct{}
 
 	invalidRows atomic.Int64
 
-	exact  map[string]*route
-	detail *route
-	device *route
+	exact            map[string]*route
+	detail           *route
+	device           *route
+	push             *PushOptions
+	pushSubscription *route
 }
 
 // New builds the handler.
 func New(o Options) http.Handler {
 	a := &API{
-		store: o.Store,
-		ready: o.Ready,
-		reg:   o.Regions,
-		eng:   o.Evacuation,
-		log:   o.Logger,
-		now:   o.Now,
-		lim:   newLimiter(),
-		sem:   make(chan struct{}, maxConcurrent),
+		store:     o.Store,
+		push:      o.Push,
+		ready:     o.Ready,
+		reg:       o.Regions,
+		eng:       o.Evacuation,
+		log:       o.Logger,
+		now:       o.Now,
+		lim:       newLimiter(),
+		sem:       make(chan struct{}, maxConcurrent),
+		pushSem:   make(chan struct{}, maxConcurrent),
+		revokeSem: make(chan struct{}, maxConcurrent),
+	}
+	for i := range a.pushLim {
+		a.pushLim[i] = newLimiter()
 	}
 	if a.eng == nil {
 		// The embedded rules are validated by tests; a nil engine only makes
@@ -126,6 +139,8 @@ func New(o Options) http.Handler {
 		"/health":                    {"/health", get, classNone, 0, a.health},
 		"/ready":                     {"/ready", get, classNone, readyTimeout, a.readiness},
 		"/api/v1/capabilities":       {"/api/v1/capabilities", get, classCheap, routeTimeout, a.capabilities},
+		"/api/v1/push/config":        {"/api/v1/push/config", get, classPush, routeTimeout, a.pushConfig},
+		"/api/v1/push/subscriptions": {"/api/v1/push/subscriptions", []string{http.MethodPost}, classPush, routeTimeout, a.pushReserve},
 		"/api/v1/regions":            {"/api/v1/regions", get, classCheap, routeTimeout, a.regionList},
 		"/api/v1/earthquakes":        {"/api/v1/earthquakes", get, classQuery, routeTimeout, a.list},
 		"/api/v1/earthquakes/nearby": {"/api/v1/earthquakes/nearby", get, classQuery, routeTimeout, a.nearby},
@@ -135,12 +150,14 @@ func New(o Options) http.Handler {
 	}
 	a.detail = &route{"/api/v1/earthquakes/{event_id}", get, classCheap, routeTimeout, a.detailH}
 	a.device = &route{"/api/v1/me/devices/{installation_id}", []string{http.MethodPut, http.MethodDelete}, classNone, 0, a.devices}
+	a.pushSubscription = &route{"/api/v1/push/subscriptions/{installation_id}", []string{http.MethodPut, http.MethodDelete}, classPush, routeTimeout, a.pushWrite}
 	return a
 }
 
 const (
 	detailPrefix = "/api/v1/earthquakes/"
 	devicePrefix = "/api/v1/me/devices/"
+	pushPrefix   = "/api/v1/push/subscriptions/"
 )
 
 // resolve maps an escaped path to a route; nil means unknown route.
@@ -159,6 +176,12 @@ func (a *API) resolve(p string) (*route, string) {
 			return nil, ""
 		}
 		return a.device, rest
+	}
+	if rest, ok := strings.CutPrefix(p, pushPrefix); ok {
+		if rest == "" || strings.Contains(rest, "/") {
+			return nil, ""
+		}
+		return a.pushSubscription, rest
 	}
 	return nil, ""
 }
@@ -222,15 +245,35 @@ func (a *API) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	}
 
 	if rt.class != classNone {
-		if ok, retry := a.lim.allow(clientKey(r.RemoteAddr), a.now()); !ok {
+		lim := a.lim
+		if rt.class == classPush {
+			index := 0
+			switch r.Method {
+			case http.MethodPost:
+				index = 1
+			case http.MethodPut:
+				index = 2
+			case http.MethodDelete:
+				index = 3
+			}
+			lim = a.pushLim[index]
+		}
+		if ok, retry := lim.allow(clientKey(r.RemoteAddr), a.now()); !ok {
 			writeAPIError(w, id, apiError{status: http.StatusTooManyRequests, code: "rate_limited", message: "too many requests", retryAfter: retry})
 			return
 		}
 	}
-	if rt.class == classQuery {
+	if rt.class == classQuery || rt.class == classPush {
+		sem := a.sem
+		if rt.class == classPush {
+			sem = a.pushSem
+			if r.Method == http.MethodDelete {
+				sem = a.revokeSem
+			}
+		}
 		select {
-		case a.sem <- struct{}{}:
-			defer func() { <-a.sem }()
+		case sem <- struct{}{}:
+			defer func() { <-sem }()
 		default:
 			writeAPIError(w, id, apiError{status: http.StatusTooManyRequests, code: "rate_limited", message: "server busy", retryAfter: 1})
 			return
@@ -274,6 +317,7 @@ func (a *API) capabilities(c *call) {
 	a.ok(c, map[string]any{
 		"region_filter":          a.regionsAvailable(),
 		"location_notifications": false,
+		"web_push":               a.pushAvailable(c.ctx),
 		"risk_assessment":        a.eng != nil,
 		"analytics_timezone":     "Asia/Jakarta",
 	}, emptyMeta{})

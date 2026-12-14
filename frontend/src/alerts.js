@@ -1,13 +1,8 @@
-// Pemantau lokasi + peringatan darurat, seluruhnya di browser.
-//
-// Penilaian level dikerjakan rule engine backend (GET /api/v1/risk). Push notification dari server
-// belum ada (/me/devices -> 503, capabilities.location_notifications = false), jadi modul ini
-// menjalankan pemeriksaan berkala dari browser: tracking GPS, memanggil /risk, notifikasi sistem,
-// dan modal darurat. Begitu push server siap, cukup ganti `checkNow()`; antarmukanya tetap sama.
-import { reactive } from 'vue'
-import { api, iso, num } from './lib/api.js'
+import { reactive, watch } from 'vue'
+import { api, iso, keyToBytes, newPushToken, num, PUSH_ID_RE, pushClient, subscriptionBody } from './lib/api.js'
 import { LEVELS, catalog, fromAssessment, planFor, useCatalog } from './lib/risk.js'
 import { bearingDeg, compass, destination, fmtMag, formatDistance, haversineKm } from './lib/format.js'
+import { app, refreshPushCapability } from './store.js'
 
 const KEY = 'awasgempa-pantau-v1'
 const POLL_MS = 60_000
@@ -62,14 +57,399 @@ export async function unregisterDevice() {
   try { await api.removeDevice(installationId()); server.registered = false } catch (e) { server.error = e.message } finally { server.busy = false }
 }
 
+
+// Catatan lokal (id + token pemilik + tempat + digest endpoint) ditulis SEBELUM PUT, supaya pemilik tetap bisa
+// mencabut walau hasil PUT tidak jelas. Endpoint dan kunci langganan tidak disimpan di sini.
+const WP_KEY = 'awasgempa-webpush-v1'
+export const push = reactive({ capable: false, supported: false, perm: 'unsupported', status: 'idle', msg: '', placeId: null, identity: null, acknowledged: null, proposed: null, revision: 0, busy: false })
+
+
+export function createWebPush(d = {}) {
+  const st = d.state ?? push
+  const client = d.client ?? pushClient
+  const N = () => d.Notification ?? globalThis.Notification
+  const nav = () => d.navigator ?? globalThis.navigator
+  const store = () => d.storage ?? globalThis.localStorage
+  const places = d.places ?? (() => {
+    try { return JSON.parse(store().getItem(KEY) || '{}').places ?? [] } catch { return [] }
+  })
+  const displayedPlaces = d.displayedPlaces ?? d.places ?? (() => watcher.places)
+  const radius = d.radius ?? (() => watcher.radiusKm)
+  const savedRadius = d.radius ?? (() => {
+    try { return JSON.parse(store().getItem(KEY) || '{}').radiusKm ?? watcher.radiusKm } catch { return watcher.radiusKm }
+  })
+  const digest = d.digest ?? (async (s) => {
+    const h = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)))
+    return btoa(String.fromCharCode(...h))
+  })
+  const perm = () => (N() ? N().permission : 'unsupported')
+  const supported = () => !!(N() && nav()?.serviceWorker && nav()?.locks && (d.hasPush ?? 'PushManager' in globalThis))
+  const exclusive = (fn) => nav().locks.request(WP_KEY, { ifAvailable: true }, (lock) => (
+    lock ? fn() : set('error', 'Pengaturan push sedang dibuka di tab lain. Coba lagi.')
+  ))
+  const unreadable = Symbol()
+  const readRaw = () => {
+    try { return store().getItem(WP_KEY) } catch { return unreadable }
+  }
+  const load = (raw = readRaw()) => {
+    try { const r = JSON.parse(raw || 'null'); return r && PUSH_ID_RE.test(r.id) && typeof r.token === 'string' && r.place ? r : null } catch { return null }
+  }
+  const saveRec = (r) => {
+    try { if (r) store().setItem(WP_KEY, JSON.stringify(r)); else store().removeItem(WP_KEY); return true } catch { return false }
+  }
+  const set = (status, msg, needsPilot = false) => { st.status = status; st.msg = msg; st.needsPilot = needsPilot; return false }
+  const pilot = (status, msg) => set(status, msg, true)
+  let observed = null
+  let fallback = null
+  let reconcileRequested = false
+  async function flushReconcile() {
+    while (reconcileRequested) {
+      reconcileRequested = false
+      await reconcileRecord()
+    }
+  }
+  const effective = (r, snapshot) => {
+    if (fallback && snapshot !== fallback.snapshot && snapshot !== unreadable) fallback = null
+    return fallback?.snapshot === snapshot ? fallback.record : r
+  }
+  const stale = () => set('error', 'Pengaturan berubah di tab lain. Muat ulang pengaturan sebelum mencoba lagi.')
+  const publish = (r, snapshot = readRaw()) => {
+    observed = snapshot
+    st.placeId = r?.placeId ?? null
+    st.acknowledged = r?.acknowledged ?? (r?.state === 'active' ? r.place : null)
+    st.proposed = r?.place ?? null
+    st.identity = r?.id ?? null
+  }
+  function refresh() {
+    st.perm = perm(); st.supported = supported()
+    if (!d.state) watcher.notif = notifState()
+    if (st.busy) return
+    const snapshot = readRaw()
+    if (snapshot === unreadable) return
+    const changed = snapshot !== observed
+    const r = effective(load(snapshot), snapshot)
+    publish(r, snapshot)
+    if (changed) st.revision = (st.revision ?? 0) + 1
+    if (!changed && st.needsPilot) return
+    if (!r) { set('idle', ''); return }
+    if (r.state === 'active') set('active', '')
+    else if (r.state === 'revoking' || r.state === 'local_cleanup') set('cleanup', 'Pencabutan belum selesai. Coba cabut lagi.')
+    else set('error', 'Pendaftaran terakhir belum dipastikan server. Coba lagi untuk tempat yang sama, atau batalkan.')
+  }
+
+  // Dipanggil hanya dari tindakan eksplisit pengguna. Tidak ada pendaftaran diam-diam saat muat ulang atau rotasi VAPID.
+  async function enable(placeId, minMagnitude) {
+    if (st.busy) return false
+    const p = displayedPlaces().find((x) => x.id === placeId)
+    const expected = observed
+    const expectedPlace = JSON.stringify(p)
+    if (!st.capable) return set('error', 'Server ini belum mengaktifkan push.')
+    if (!supported()) return set('error', 'Browser ini tidak mendukung push.')
+    if (!p) return set('error', 'Pilih satu tempat tersimpan dulu.')
+    const km = radius()
+    if (!Number.isFinite(minMagnitude) || minMagnitude < 5 || minMagnitude > 8 || !Number.isFinite(km) || km < 25 || km > 500
+      || !Number.isFinite(p.lat) || Math.abs(p.lat) > 90 || !Number.isFinite(p.lon) || Math.abs(p.lon) > 180) {
+      return set('error', 'Koordinat, radius, atau magnitudo di luar batas push.')
+    }
+    st.busy = true
+    try {
+      const got = perm() === 'default' ? await N().requestPermission() : perm()
+      st.perm = perm()
+      if (!d.state) watcher.notif = notifState()
+      if (got !== 'granted') return set('error', 'Izin notifikasi belum diberikan di browser.')
+      return await exclusive(async () => {
+        try {
+          if (!st.capable || expected === unreadable || readRaw() !== expected || JSON.stringify(places().find((x) => x.id === placeId)) !== expectedPlace || radius() !== km || savedRadius() !== km) return stale()
+          const result = await enroll(placeId, km, minMagnitude)
+          await flushReconcile()
+          return result && st.status === 'active'
+        } finally { await flushReconcile() }
+      })
+    } catch {
+      return set('error', 'Pengaturan notifikasi tidak bisa dibuka. Muat ulang halaman lalu coba lagi.')
+    } finally {
+      st.busy = false
+      if (reconcileRequested) await reconcile()
+    }
+  }
+
+  async function enroll(placeId, km, minMagnitude) {
+    const p = places().find((x) => x.id === placeId)
+    if (!p) return set('error', 'Tempat ini sudah dihapus.')
+    const placeSnapshot = JSON.stringify(p)
+    const snapshot = readRaw()
+    if (snapshot === unreadable) return set('error', 'Penyimpanan lokal tidak tersedia.')
+    let rec = effective(load(snapshot), snapshot)
+    if (rec && rec.placeId !== placeId) return set('error', 'Sudah ada langganan untuk tempat lain. Cabut dulu, lalu pilih tempat baru.')
+    if (rec?.state === 'revoking' || rec?.state === 'local_cleanup') return set('cleanup', 'Selesaikan pencabutan dulu.')
+    set('pending', 'Menyiapkan langganan…')
+    let key
+    try { key = await client.config() }
+    catch (e) {
+      if (e?.code === 'pilot_session_required') return pilot('error', 'Masuk ke pilot, lalu kembali ke halaman ini untuk mengaktifkan notifikasi.')
+      return set('error', 'Server belum bisa menyiapkan notifikasi. Coba lagi sebentar.')
+    }
+    const reg = await nav().serviceWorker.getRegistration()
+    if (!reg?.active) return set('error', 'Browser belum siap menerima push. Muat ulang halaman lalu coba lagi.')
+    const existing = await reg.pushManager.getSubscription()
+    if (existing && (!rec || await digest(existing.endpoint) !== rec.digest
+      || (rec.subscriptionDigest && await digest(JSON.stringify(subscriptionBody(existing, rec.place).subscription)) !== rec.subscriptionDigest))) {
+      if (rec) {
+        await reconcileRecord()
+        if (st.status === 'cleanup') return false
+      }
+      return set('error', 'Langganan browser berbeda. Langganan tersebut tidak diubah.')
+    }
+    if (rec && !existing) {
+      await reconcileRecord()
+      return set(st.status === 'idle' ? 'error' : st.status, st.status === 'idle' ? 'Langganan browser hilang. Aktifkan lagi secara manual.' : st.msg)
+    }
+    let sub
+    try { sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyToBytes(key) }) }
+    catch {
+      st.perm = perm()
+      return set('error', st.perm === 'granted'
+        ? 'Browser belum bisa membuat langganan. Coba lagi setelah memuat ulang halaman.'
+        : 'Izinkan notifikasi untuk situs ini di pengaturan browser, lalu coba lagi.')
+    }
+    const body = subscriptionBody(sub, { lat: p.lat, lon: p.lon, radius_km: km, min_magnitude: minMagnitude })
+    const acknowledged = rec?.acknowledged ?? (rec?.state === 'active' ? rec.place : null)
+    const matches = async () => {
+      st.perm = perm()
+      if (st.perm !== 'granted') return false
+      try {
+        const current = await reg.pushManager.getSubscription()
+        st.perm = perm()
+        return st.perm === 'granted' && !!current && JSON.stringify(subscriptionBody(current, body.place)) === JSON.stringify(body)
+      } catch {
+        st.perm = perm()
+        return st.perm === 'granted' ? null : false
+      }
+    }
+    const cleanFresh = async () => {
+      if (existing) return
+      try {
+        const current = await reg.pushManager.getSubscription()
+        if (current && JSON.stringify(subscriptionBody(current, body.place)) === JSON.stringify(body)) await current.unsubscribe()
+      } catch {}
+    }
+    let subDigest, subscriptionDigest
+    try {
+      subDigest = await digest(sub.endpoint)
+      subscriptionDigest = await digest(JSON.stringify(body.subscription))
+    } catch {
+      await cleanFresh()
+      return set('error', 'Langganan browser tidak dapat diperiksa. Pendaftaran tidak dikirim.')
+    }
+    if (!await matches() || readRaw() !== snapshot || JSON.stringify(places().find((x) => x.id === placeId)) !== placeSnapshot || radius() !== km || savedRadius() !== km || !st.capable) {
+      await cleanFresh()
+      if (rec && readRaw() === snapshot) {
+        await reconcileRecord()
+        if (st.status === 'cleanup') return false
+      }
+      return set('error', 'Izin atau langganan browser berubah. Pendaftaran tidak dikirim.')
+    }
+    let id = rec?.id, token = rec?.token
+    if (!rec) {
+      try {
+        token = newPushToken()
+        id = await client.reserve(token)
+        if (typeof id !== 'string' || !PUSH_ID_RE.test(id)) throw new Error('invalid reservation')
+      } catch (e) {
+        await cleanFresh()
+        if (e?.code === 'pilot_session_required') return pilot('error', 'Masuk ke pilot, lalu kembali ke halaman ini untuk mengaktifkan notifikasi.')
+        return set('error', 'Server belum bisa menyiapkan pendaftaran. Coba lagi sebentar.')
+      }
+      if (!await matches() || readRaw() !== snapshot || JSON.stringify(places().find((x) => x.id === placeId)) !== placeSnapshot || radius() !== km || savedRadius() !== km || !st.capable) {
+        await cleanFresh()
+        return set('error', 'Pengaturan, izin, atau langganan browser berubah. Pendaftaran tidak dikirim.')
+      }
+    }
+    rec = { id, token, placeId, place: body.place, acknowledged, digest: subDigest, subscriptionDigest, state: 'pending' }
+    if (!saveRec(rec)) {
+      await cleanFresh()
+      return set('error', 'Penyimpanan lokal tidak tersedia. Langganan tidak didaftarkan.')
+    }
+    const pendingRaw = JSON.stringify(rec)
+    publish(rec, pendingRaw)
+    let confirmed = false, enrollmentError
+    try { await client.put(rec.id, rec.token, body); confirmed = true } catch (e) { enrollmentError = e }
+    const stillMatching = await matches()
+    if (readRaw() !== pendingRaw) return stale()
+    let reconcileRaw = pendingRaw
+    let saved = false
+    if (confirmed) {
+      rec = { ...rec, state: 'active', acknowledged: rec.place }
+      saved = saveRec(rec)
+      if (saved) {
+        reconcileRaw = JSON.stringify(rec)
+        publish(rec, reconcileRaw)
+      }
+    }
+    if (stillMatching === false) {
+      reconcileRequested = false
+      await revokeRecord(reconcileRaw, body)
+      if (st.status === 'idle') st.msg = 'Izin atau langganan browser hilang, jadi langganan dicabut di server. Aktifkan lagi secara manual bila perlu.'
+      return false
+    }
+    if (!confirmed) {
+      if (enrollmentError?.code === 'pilot_session_required') return pilot('error', 'Akses pilot berakhir sebelum server mengonfirmasi. Masuk lagi untuk melanjutkan atau mencabut langganan.')
+      return set('error', 'Hasil pendaftaran belum dipastikan. Coba lagi untuk tempat yang sama, atau cabut langganan.')
+    }
+    if (!saved) return set('error', 'Server menerima langganan, tetapi status belum tersimpan. Coba lagi atau cabut langganan.')
+    if (stillMatching === null) return set('error', 'Server menerima langganan, tetapi browser belum dapat memeriksanya.')
+    set('active', 'Pendaftaran diterima server.')
+    return true
+  }
+
+  // Berhasil hanya bila server menjawab 204. Selain itu catatan dan token dipertahankan untuk coba lagi.
+  async function underLock(fn) {
+    if (st.busy) return false
+    if (!nav()?.locks) return set('error', 'Buka kembali di browser yang mendukung pengaturan push.')
+    st.busy = true
+    try { return await exclusive(async () => {
+      try { return await fn() } finally { await flushReconcile() }
+    }) } catch { return set('error', 'Pengaturan push tidak bisa diperbarui. Coba lagi.') }
+    finally {
+      st.busy = false
+      if (reconcileRequested) await reconcile()
+    }
+  }
+  const revoke = () => {
+    const expected = observed
+    return underLock(() => revokeRecord(expected))
+  }
+  async function revokeRecord(snapshot, expectedBody = null) {
+    if (snapshot === unreadable || readRaw() !== snapshot) return stale()
+    let rec = effective(load(snapshot), snapshot)
+    if (!rec) return true
+    if (rec.state === 'pending' && rec.acknowledged != null
+      && (typeof rec.acknowledged !== 'object' || Array.isArray(rec.acknowledged)
+        || !['lat', 'lon', 'radius_km', 'min_magnitude'].every((k) => Number.isFinite(rec.acknowledged[k])))) {
+      return set('error', 'Catatan push tidak valid. Pencabutan tidak dikirim.')
+    }
+    if (!['pending', 'active', 'revoking', 'local_cleanup'].includes(rec.state)
+      || (rec.cancelUnconfirmed !== undefined && typeof rec.cancelUnconfirmed !== 'boolean')) {
+      return set('error', 'Catatan pencabutan tidak valid. Pencabutan tidak dikirim.')
+    }
+    set('removing', 'Mencabut langganan...')
+    if (rec.state !== 'local_cleanup') {
+      rec = { ...rec, cancelUnconfirmed: rec.cancelUnconfirmed ?? (rec.state !== 'active' && rec.acknowledged == null), state: 'revoking' }
+      if (saveRec(rec)) snapshot = JSON.stringify(rec)
+      fallback = { snapshot, record: rec }
+      publish(rec, snapshot)
+      let ok = false
+      try { ok = await client.remove(rec.id, rec.token, rec.cancelUnconfirmed === true) } catch (e) {
+        if (e?.code === 'pilot_session_required') return pilot('cleanup', 'Akses pilot diperlukan untuk mencabut langganan. Masuk lagi, lalu coba cabut.')
+      }
+      if (ok !== true) return set('cleanup', 'Server belum mengonfirmasi pencabutan. Langganan mungkin masih aktif. Coba cabut lagi.')
+      rec = { ...rec, state: 'local_cleanup' }
+      fallback = { snapshot, record: rec }
+      if (readRaw() !== snapshot) return stale()
+      if (saveRec(rec)) {
+        snapshot = JSON.stringify(rec)
+        fallback = { snapshot, record: rec }
+      }
+      publish(rec, snapshot)
+    }
+    try {
+      const reg = await nav().serviceWorker.getRegistration()
+      const sub = await reg?.pushManager.getSubscription()
+      if (sub && await digest(sub.endpoint) === rec.digest
+        && (!rec.subscriptionDigest || await digest(JSON.stringify(subscriptionBody(sub, rec.place).subscription)) === rec.subscriptionDigest)
+        && (!expectedBody || JSON.stringify(subscriptionBody(sub, expectedBody.place)) === JSON.stringify(expectedBody))) {
+        if (readRaw() !== snapshot) return stale()
+        const removed = await sub.unsubscribe()
+        if (!removed) {
+          const remaining = await reg.pushManager.getSubscription()
+          if (remaining && await digest(remaining.endpoint) === rec.digest) return set('cleanup', 'Server sudah mencabut. Pembersihan browser perlu dicoba lagi.')
+        }
+      }
+    } catch { return set('cleanup', 'Server sudah mencabut. Pembersihan browser perlu dicoba lagi.') }
+    if (readRaw() !== snapshot) return stale()
+    if (!saveRec(null)) return set('cleanup', 'Server sudah mencabut langganan, tetapi catatan browser belum terhapus. Coba lagi.')
+    fallback = null
+    publish(null)
+    set('idle', 'Langganan dicabut di server.')
+    return true
+  }
+
+  // Saat init, fokus, atau visibilitas: tidak pernah mendaftar ulang; bila izin atau langganan browser hilang, cabut.
+  async function reconcile() {
+    refresh()
+    if (st.busy) { reconcileRequested = true; return }
+    if (!load() || !nav()?.locks) { reconcileRequested = false; return }
+    reconcileRequested = false
+    await underLock(reconcileRecord)
+  }
+  async function reconcileRecord() {
+    const snapshot = readRaw()
+    const rec = effective(load(snapshot), snapshot)
+    if (!rec) return
+    if (perm() === 'unsupported' || !nav()?.serviceWorker) return
+    let lost = perm() !== 'granted'
+    if (!lost && rec.state !== 'revoking' && rec.state !== 'local_cleanup') {
+      try {
+        const reg = await nav().serviceWorker.getRegistration()
+        const sub = await reg?.pushManager.getSubscription()
+        lost = perm() !== 'granted' || !sub || await digest(sub.endpoint) !== rec.digest
+          || (rec.subscriptionDigest && await digest(JSON.stringify(subscriptionBody(sub, rec.place).subscription)) !== rec.subscriptionDigest)
+        lost = lost || perm() !== 'granted'
+      } catch { return }
+    }
+    if (!lost && rec.state !== 'revoking' && rec.state !== 'local_cleanup') return
+    if (await revokeRecord(snapshot) && lost) st.msg = 'Izin atau langganan browser hilang, jadi langganan dicabut di server. Aktifkan lagi secara manual bila perlu.'
+  }
+
+  function removeSavedPlace(placeId, drop) {
+    const expected = observed
+    const expectedPlace = JSON.stringify(displayedPlaces().find((p) => p.id === placeId))
+    if (!nav()?.locks && readRaw() === null && !st.busy) {
+      const latest = places()
+      if (JSON.stringify(latest.find((p) => p.id === placeId)) !== expectedPlace) return stale()
+      return drop(latest)
+    }
+    return underLock(async () => {
+      const snapshot = readRaw()
+      if (snapshot === unreadable || snapshot !== expected || JSON.stringify(places().find((p) => p.id === placeId)) !== expectedPlace) return stale()
+      if (load(snapshot)?.placeId === placeId && !await revokeRecord(snapshot)) return false
+      drop(places())
+      return true
+    })
+  }
+
+  return { enable, revoke, reconcile, refresh, removeSavedPlace }
+}
+export const webPush = createWebPush()
+
+let pushBound = false
+function bindPushReconcile() {
+  if (pushBound || typeof document === 'undefined') return
+  pushBound = true
+  watch(() => app.pushCapability, (value) => { push.capable = value === true }, { immediate: true })
+  const go = () => { if (!document.hidden) { watcher.notif = notifState(); refreshPushCapability(); webPush.reconcile() } }
+  document.addEventListener('visibilitychange', go)
+  window.addEventListener('focus', go)
+  window.addEventListener('storage', (e) => { if (e.key === WP_KEY) webPush.refresh(); if (e.key === KEY) syncPlaces() })
+  setInterval(go, 120_000)
+  navigator.serviceWorker?.addEventListener?.('message', (e) => { if (e.data?.type === 'awasgempa:pushsubscriptionchange') webPush.reconcile() })
+}
+
 const seen = new Set() // "tempat:event" yang sudah diperingatkan
 let startedAt = 0
 let timer = null
 let watchId = null
 
 // ---------- Simpan / muat ----------
-function save() {
+function syncPlaces() {
   try {
+    const p = JSON.parse(localStorage.getItem(KEY) || '{}').places
+    if (Array.isArray(p)) watcher.places = p.filter((x) => Number.isFinite(x?.lat) && Number.isFinite(x?.lon)).slice(0, MAX_PLACES)
+  } catch { /* data rusak */ }
+}
+function save(placesChanged = false) {
+  try {
+    if (!placesChanged) syncPlaces()
     localStorage.setItem(KEY, JSON.stringify({
       enabled: watcher.enabled, live: watcher.live, minLevel: watcher.minLevel, radiusKm: watcher.radiusKm,
       places: watcher.places, log: watcher.log.slice(0, 20), seen: [...seen].slice(-200),
@@ -98,18 +478,26 @@ export async function initWatcher() {
     if (granted) startTracking(); else watcher.live = false
   }
   if (watcher.enabled) startMonitor()
+  bindPushReconcile()
+  webPush.reconcile()
 }
 
 // ---------- Tempat tersimpan ----------
 export function addPlace(name, lat, lon) {
   const clean = String(name || '').trim().slice(0, 28) || 'Tempat saya'
+  syncPlaces()
   if (watcher.places.length >= MAX_PLACES) return { error: `Maksimal ${MAX_PLACES} tempat. Hapus salah satu dulu.` }
   if (watcher.places.some((p) => haversineKm(p.lat, p.lon, lat, lon) < 0.3)) return { error: 'Tempat ini sudah tersimpan.' }
   watcher.places.push({ id: `p${Date.now().toString(36)}`, name: clean, lat: Number(lat.toFixed(4)), lon: Number(lon.toFixed(4)) })
-  save()
+  save(true)
   return { ok: true }
 }
-export function removePlace(id) { watcher.places = watcher.places.filter((p) => p.id !== id); save() }
+export function removePlace(id) {
+  return webPush.removeSavedPlace(id, (places) => {
+    watcher.places = places.filter((p) => p.id !== id)
+    save(true)
+  })
+}
 export const MAX_SAVED = MAX_PLACES
 
 // ---------- Lokasi saya + GPS ----------
@@ -171,18 +559,21 @@ export function stopTracking() {
 
 // ---------- Notifikasi sistem ----------
 export async function requestNotifPermission() {
-  if (typeof Notification === 'undefined') { watcher.notif = 'unsupported'; return 'unsupported' }
-  try { watcher.notif = await Notification.requestPermission() } catch { watcher.notif = notifState() }
+  if (typeof Notification !== 'undefined') {
+    try { await Notification.requestPermission() } catch {}
+  }
+  watcher.notif = push.perm = notifState()
   return watcher.notif
 }
 
 async function showSystemNotification(entry) {
+  watcher.notif = push.perm = notifState()
   if (watcher.notif !== 'granted') return
   const lv = LEVELS[entry.level]
   const title = `${entry.simulated ? '[SIMULASI] ' : ''}${lv.label}: gempa M ${fmtMag(entry.mag)}, ${formatDistance(entry.km * 1000)} dari ${entry.place}`
   const opts = {
     body: `${entry.region || 'Wilayah tidak tercatat'}. Ketuk untuk panduan evakuasi.`,
-    icon: '/icon-192.png', badge: '/icon-192.png', tag: entry.id, renotify: true,
+    icon: '/icon-192.png', badge: '/icon-192.png', tag: `local:${entry.id}`, renotify: true,
     vibrate: [240, 100, 240, 100, 480], requireInteraction: entry.level >= 3, data: { url: '/#/lokasi' },
   }
   try {
@@ -204,7 +595,7 @@ function raise({ quake, a, place, simulated = false, modal = true }) {
   if (!simulated) seen.add(id)
   const [lon, lat] = quake.location.coordinates
   const entry = {
-    id, at: Date.now(), level: a.level, mag: quake.magnitude, km: a.km, depth: quake.depth_km, dir: a.dir, eta: a.eta, tsunami: a.tsunami,
+    id, eventId: quake.event_id, at: Date.now(), level: a.level, mag: quake.magnitude, km: a.km, depth: quake.depth_km, dir: a.dir, eta: a.eta, tsunami: a.tsunami,
     region: quake.region, place: place.name, quakeAt: quake.datetime, lat, lon, simulated,
     ...(a.sig ? { sig: a.sig, mmi: a.mmi } : {}),
   }

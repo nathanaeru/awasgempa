@@ -30,13 +30,20 @@ func main() {
 	}
 }
 
+const usage = "usage: awasgempa [serve|migrate|push-worker|push-enable|push-disable]"
+
 func run(ctx context.Context, args []string, logger *slog.Logger) string {
 	command := "serve"
 	if len(args) > 0 {
-		if len(args) != 1 || (args[0] != "serve" && args[0] != "migrate") {
-			return "usage: awasgempa [serve|migrate]"
+		if len(args) != 1 {
+			return usage
 		}
 		command = args[0]
+	}
+	switch command {
+	case "serve", "migrate", "push-worker", "push-enable", "push-disable":
+	default:
+		return usage
 	}
 	cfg, err := config.Load(os.Getenv)
 	if err != nil {
@@ -75,17 +82,31 @@ func run(ctx context.Context, args []string, logger *slog.Logger) string {
 		}
 	}()
 	store := mongostore.New(client.Database(cfg.MongoDB))
-	if command == "migrate" {
+	switch command {
+	case "migrate":
 		migrationCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 		defer cancel()
 		if err = store.Migrate(migrationCtx); err != nil {
 			return "migration_failed_check_target_privileges_and_index_compatibility"
 		}
+		if err = store.MigratePush(migrationCtx); err != nil {
+			return "push_migration_failed_check_target_privileges_and_indexes"
+		}
 		logger.Info("backend_schema_ready", "version", "v1")
+		return ""
+	case "push-worker":
+		return runPush(ctx, store, logger)
+	case "push-enable", "push-disable":
+		control, cancel := context.WithTimeout(ctx, 8*time.Second)
+		defer cancel()
+		if err := store.SetPushControl(control, command == "push-enable", newPushGeneration(), time.Now()); err != nil {
+			return "push_control_update_failed"
+		}
+		logger.Info("push_control_updated", "enabled", command == "push-enable")
 		return ""
 	}
 	srv := &http.Server{
-		Addr: ":" + cfg.Port, Handler: httpapi.New(httpapi.Options{Store: store, Ready: store.Ready, Regions: registry, Evacuation: rules, Origins: cfg.Origins, Logger: logger, Now: time.Now}),
+		Addr: ":" + cfg.Port, Handler: httpapi.New(httpapi.Options{Store: store, Ready: store.Ready, Regions: registry, Evacuation: rules, Origins: cfg.Origins, Logger: logger, Now: time.Now, Push: enrollmentOptions(store)}),
 		ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10,
 	}
 	done := make(chan error, 1)

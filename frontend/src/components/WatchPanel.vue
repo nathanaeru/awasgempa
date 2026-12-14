@@ -25,7 +25,8 @@ async function enableNotif() {
   if (p === 'granted') testMsg.value = (await sendTestNotification()) ? 'Notifikasi uji terkirim. Cek bilah notifikasi perangkatmu.' : ''
 }
 async function testNotif() { testMsg.value = (await sendTestNotification()) ? 'Notifikasi uji terkirim.' : 'Izinkan notifikasi dulu.' }
-const LV_OPTS = [{ v: 1, label: 'Waspada' }, { v: 2, label: 'Siaga' }, { v: 3, label: 'Awas' }]
+
+const LV_OPTS =[{ v: 1, label: 'Waspada' }, { v: 2, label: 'Siaga' }, { v: 3, label: 'Awas' }]
 </script>
 
 <template>
@@ -75,7 +76,7 @@ const LV_OPTS = [{ v: 1, label: 'Waspada' }, { v: 2, label: 'Siaga' }, { v: 3, l
       </div>
 
       <div class="blk">
-        <h3>Notifikasi</h3>
+        <h3>Notifikasi saat tab terbuka</h3>
         <p class="ns" :data-s="watcher.notif"><i aria-hidden="true"></i>{{ notifLabel }}</p>
         <div class="btnrow">
           <button v-if="watcher.notif === 'default'" class="btn btn--sm btn--primary" type="button" @click="enableNotif">Izinkan notifikasi</button>
@@ -83,6 +84,7 @@ const LV_OPTS = [{ v: 1, label: 'Waspada' }, { v: 2, label: 'Siaga' }, { v: 3, l
         </div>
         <p v-if="watcher.notif === 'denied'" class="muted small">Buka pengaturan situs di browser, izinkan notifikasi untuk situs ini, lalu muat ulang.</p>
         <p v-if="testMsg" class="muted small" role="status">{{ testMsg }}</p>
+
         <template v-if="serverPush">
           <p class="muted small">Server siap menerima pendaftaran perangkat untuk push saat aplikasi tertutup.</p>
           <button v-if="!server.registered" class="btn btn--sm" type="button" :disabled="server.busy" @click="registerDevice">{{ server.busy ? 'Mendaftar…' : 'Daftarkan perangkat ke server' }}</button>
@@ -90,7 +92,7 @@ const LV_OPTS = [{ v: 1, label: 'Waspada' }, { v: 2, label: 'Siaga' }, { v: 3, l
           <p v-if="server.registered" class="muted small" role="status">Perangkat terdaftar di server.</p>
           <p v-if="server.error" class="err" role="alert">{{ server.error }}</p>
         </template>
-        <p v-else class="muted small">Notifikasi bekerja selama tab atau aplikasi ini masih terbuka. Push ke perangkat yang sudah tertutup menunggu backend FCM (server belum mengaktifkannya).</p>
+
       </div>
     </div>
 
@@ -161,6 +163,7 @@ const LV_OPTS = [{ v: 1, label: 'Waspada' }, { v: 2, label: 'Siaga' }, { v: 3, l
 .ns i { width: 10px; height: 10px; border-radius: 50%; background: var(--ink-3); flex: none; }
 .ns[data-s='granted'] i { background: #1faa6b; }
 .ns[data-s='denied'] i { background: #e0103a; }
+
 .btnrow { display: flex; flex-wrap: wrap; gap: 8px; }
 
 .status { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 0.86rem; font-weight: 650; }

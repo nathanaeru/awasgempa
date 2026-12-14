@@ -1,6 +1,6 @@
 services:
   mongo:
-    image: mongo:8.0
+    image: ${AWG_QA_MONGO_IMAGE:-mongo:8.0}
     command: ["--bind_ip_all"]
     tmpfs: ["/data/db", "/data/configdb"]
     volumes: ["./testdata:/fixtures:ro"]

@@ -23,13 +23,18 @@ qa run --rm --no-deps api migrate
 qa exec -T mongo mongosh --quiet /fixtures/seed.js
 qa exec -T mongo mongosh --quiet /fixtures/seed.js
 bash backend/scripts/smoke.sh "$base"
+curl -fsS --max-time 3 "$base/api/v1/capabilities" | jq -e '.data.web_push == false and .data.location_notifications == false' >/dev/null
+[[ "$(curl -sS --max-time 3 -o /dev/null -w '%{http_code}' "$base/api/v1/push/config")" == 503 ]]
 qa run --rm test go test -mod=readonly -tags=integration -count=1 -json ./... \
   | jq -s -e '
     [ .[] | select(.Test? and (.Test | startswith("TestIntegration"))) ] as $t
     | ([$t[] | select(.Action == "pass") | .Test] | unique) as $passed
-    | ["TestIntegrationSchemaAndReadiness","TestIntegrationEarthquakeListAndDetail","TestIntegrationNearbyAndRegions","TestIntegrationAnalytics"] as $required
-    | if (($required - $passed) | length) == 0 and ([$t[] | select(.Action == "skip" or .Action == "fail")] | length) == 0
-      then {integration_passed: $passed} else error("required integration suites did not all pass") end'
+    | ["TestIntegrationSchemaAndReadiness","TestIntegrationEarthquakeListAndDetail","TestIntegrationNearbyAndRegions","TestIntegrationAnalytics","TestIntegrationPushReservations","TestIntegrationPushCapacityAndCancelRace","TestIntegrationPushClaimsAndRevision"] as $required
+    | ($required - $passed) as $missing
+    | [$t[] | select(.Action == "skip" or .Action == "fail") | {test: .Test, action: .Action}] as $incomplete
+    | if ($missing | length) == 0 and ($incomplete | length) == 0
+      then {integration_passed: $passed}
+      else error(({missing: $missing, incomplete: $incomplete} | tojson)) end'
 qa stop mongo
 [[ "$(curl -sS --max-time 4 -o /dev/null -w '%{http_code}' "$base/api/v1/earthquakes/demo-a")" == 503 ]]
 curl -fsS --max-time 3 "$base/health" | jq -e '.status == "ok"' >/dev/null
